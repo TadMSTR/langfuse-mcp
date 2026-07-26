@@ -2,32 +2,31 @@
 Tests for LangfuseClient — Basic Auth injection, error handling, config errors.
 """
 
-import json
+import httpx
 import pytest
 import respx
-import httpx
 
-from langfuse_mcp.client import LangfuseClient, LangfuseError, LangfuseConfigError
+from langfuse_mcp.client import LangfuseClient, LangfuseConfigError, LangfuseError
 
 from .conftest import (
     BASE_URL,
+    GENERATIONS_RESPONSE,
     PUBLIC_KEY,
+    SCORES_RESPONSE,
     SECRET_KEY,
     TRACES_RESPONSE,
-    GENERATIONS_RESPONSE,
-    SESSIONS_RESPONSE,
-    SCORES_RESPONSE,
 )
-
 
 # ---------------------------------------------------------------------------
 # Auth injection
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_basic_auth_sent_on_get(mock_env):
     """GET requests include Basic Auth header with public:secret credentials."""
     import base64
+
     expected = "Basic " + base64.b64encode(f"{PUBLIC_KEY}:{SECRET_KEY}".encode()).decode()
 
     with respx.mock(base_url=BASE_URL) as mock:
@@ -54,6 +53,7 @@ async def test_trust_env_false(mock_env):
 # ---------------------------------------------------------------------------
 # Error handling
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.asyncio
 async def test_4xx_raises_langfuse_error(mock_env):
@@ -130,6 +130,7 @@ async def test_missing_project_id_raises_config_error(monkeypatch):
 # Query param encoding
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_params_encoded_not_fstring(mock_env):
     """Query parameters are sent via httpx params dict (not f-string interpolation)."""
@@ -144,6 +145,7 @@ async def test_params_encoded_not_fstring(mock_env):
         req = route.calls[0].request
         # httpx encodes & in param values — injected should NOT be a separate query key
         from urllib.parse import parse_qs, urlparse
+
         query = parse_qs(urlparse(str(req.url)).query)
         assert "injected" not in query
         assert "projectId" in query
@@ -153,6 +155,7 @@ async def test_params_encoded_not_fstring(mock_env):
 # ---------------------------------------------------------------------------
 # Endpoint routing
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.asyncio
 async def test_list_generations_calls_correct_endpoint(mock_env):

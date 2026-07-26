@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict
-from typing import Optional
 
 import structlog
 
@@ -24,10 +23,10 @@ def _tool_error(tool: str, err: Exception) -> dict:
 def register(mcp) -> None:
     @mcp.tool
     async def list_generations(
-        project_id: Optional[str] = None,
-        from_timestamp: Optional[str] = None,
-        to_timestamp: Optional[str] = None,
-        model: Optional[str] = None,
+        project_id: str | None = None,
+        from_timestamp: str | None = None,
+        to_timestamp: str | None = None,
+        model: str | None = None,
         limit: int = 20,
         page: int = 1,
     ) -> dict:
@@ -82,10 +81,10 @@ def register(mcp) -> None:
 
     @mcp.tool
     async def get_cost_summary(
-        project_id: Optional[str] = None,
-        from_timestamp: Optional[str] = None,
-        to_timestamp: Optional[str] = None,
-        model: Optional[str] = None,
+        project_id: str | None = None,
+        from_timestamp: str | None = None,
+        to_timestamp: str | None = None,
+        model: str | None = None,
     ) -> dict:
         """Aggregate LLM cost and token usage for a time range, grouped by model.
 
@@ -115,7 +114,12 @@ def register(mcp) -> None:
 
             t0 = time.perf_counter()
             totals: dict[str, dict] = defaultdict(
-                lambda: {"prompt_tokens": 0, "completion_tokens": 0, "total_cost": 0.0, "call_count": 0}
+                lambda: {
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_cost": 0.0,
+                    "call_count": 0,
+                }
             )
             total_items = 0
             pages_fetched = 0
@@ -132,9 +136,15 @@ def register(mcp) -> None:
                 for g in generations:
                     m = g.get("model") or "unknown"
                     usage = g.get("usage") or {}
-                    totals[m]["prompt_tokens"] += usage.get("input") or usage.get("promptTokens") or 0
-                    totals[m]["completion_tokens"] += usage.get("output") or usage.get("completionTokens") or 0
-                    totals[m]["total_cost"] += g.get("calculatedTotalCost") or g.get("totalCost") or 0.0
+                    totals[m]["prompt_tokens"] += (
+                        usage.get("input") or usage.get("promptTokens") or 0
+                    )
+                    totals[m]["completion_tokens"] += (
+                        usage.get("output") or usage.get("completionTokens") or 0
+                    )
+                    totals[m]["total_cost"] += (
+                        g.get("calculatedTotalCost") or g.get("totalCost") or 0.0
+                    )
                     totals[m]["call_count"] += 1
 
                 pages_fetched += 1

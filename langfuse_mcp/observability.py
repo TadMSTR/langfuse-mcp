@@ -78,7 +78,9 @@ def get_tracer():
         return None
     try:
         from opentelemetry import trace  # type: ignore
-        from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter  # type: ignore
+        from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import (
+            OTLPSpanExporter,  # type: ignore
+        )
         from opentelemetry.sdk.resources import Resource  # type: ignore
         from opentelemetry.sdk.trace import TracerProvider  # type: ignore
         from opentelemetry.sdk.trace.export import BatchSpanProcessor  # type: ignore
@@ -105,6 +107,7 @@ def _get_influx():
         return None
     try:
         from influxdb_client_3 import InfluxDBClient3
+
         _influx_client = InfluxDBClient3(
             host=url,
             token=os.environ.get("INFLUXDB_TOKEN", ""),
@@ -127,6 +130,7 @@ async def _get_nats():
         return None
     try:
         import nats
+
         _nats_client = await nats.connect(url)
     except Exception:
         pass
@@ -142,6 +146,7 @@ async def emit_metric(
     if influx:
         try:
             from influxdb_client_3 import Point
+
             p = Point(measurement)
             for k, v in tags.items():
                 p = p.tag(k, v)
@@ -155,6 +160,7 @@ async def emit_metric(
     if nats_client:
         try:
             import json
+
             prefix = os.environ.get("NATS_SUBJECT_PREFIX", "langfuse")
             tool = tags.get("tool", "unknown")
             subject = f"{prefix}.tool.{tool}"

@@ -1,6 +1,7 @@
 """Shared fixtures for langfuse-mcp tests."""
 
 import pytest
+
 import langfuse_mcp.client as client_module
 
 BASE_URL = "http://localhost:3000"
@@ -82,6 +83,7 @@ def reset_client_singleton():
     yield
     if client_module._client:
         import asyncio
+
         asyncio.get_event_loop().run_until_complete(client_module._client.close())
     client_module._client = None
 

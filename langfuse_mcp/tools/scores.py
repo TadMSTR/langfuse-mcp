@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-from typing import Optional
 
 import structlog
 
@@ -21,10 +20,10 @@ def _tool_error(tool: str, err: Exception) -> dict:
 def register(mcp) -> None:
     @mcp.tool
     async def list_scores(
-        project_id: Optional[str] = None,
-        from_timestamp: Optional[str] = None,
-        to_timestamp: Optional[str] = None,
-        name: Optional[str] = None,
+        project_id: str | None = None,
+        from_timestamp: str | None = None,
+        to_timestamp: str | None = None,
+        name: str | None = None,
         limit: int = 20,
         page: int = 1,
     ) -> dict:
