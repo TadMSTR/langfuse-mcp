@@ -7,7 +7,7 @@ Langfuse HTTP client — Basic Auth (public key : secret key).
 from __future__ import annotations
 
 import os
-from typing import Any, Optional
+from typing import Any
 
 import httpx
 import structlog
@@ -86,7 +86,7 @@ def _raise_for_status(resp: httpx.Response) -> None:
 
 
 # Module-level singleton
-_client: Optional[LangfuseClient] = None
+_client: LangfuseClient | None = None
 
 
 def get_client() -> LangfuseClient:
