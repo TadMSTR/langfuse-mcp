@@ -1,74 +1,94 @@
-"""Tool: list_scores."""
+"""Tool: list_scores (Scores API v3)."""
 
 from __future__ import annotations
 
 import time
+from datetime import timedelta
+from typing import Annotated
 
 import structlog
+from pydantic import Field
 
-from ..client import LangfuseConfigError, LangfuseError, get_client
+from ..client import (
+    SCORES_MAX_LIMIT,
+    SCORES_PATH,
+    LangfuseConfigError,
+    LangfuseError,
+    get_client,
+    iso,
+    resolve_window,
+)
 from ..observability import emit_metric
+from ._common import (
+    READ_ONLY,
+    Cursor,
+    FromTimestamp,
+    ToTimestamp,
+    check_filters,
+    check_id,
+    check_resume,
+    page_meta,
+    tool_error,
+)
 
 log = structlog.get_logger(__name__)
 
-
-def _tool_error(tool: str, err: Exception) -> dict:
-    log.error("tool_error", tool=tool, error=str(err))
-    return {"error": str(err)}
+LIST_WINDOW = timedelta(days=30)
 
 
 def register(mcp) -> None:
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def list_scores(
-        project_id: str | None = None,
-        from_timestamp: str | None = None,
-        to_timestamp: str | None = None,
-        name: str | None = None,
-        limit: int = 20,
-        page: int = 1,
+        from_timestamp: FromTimestamp = None,
+        to_timestamp: ToTimestamp = None,
+        name: Annotated[
+            str | None, Field(description="Score name, or several comma-separated.")
+        ] = None,
+        trace_id: Annotated[str | None, Field(description="Scores of one trace.")] = None,
+        limit: Annotated[int, Field(ge=1, le=SCORES_MAX_LIMIT)] = 20,
+        cursor: Cursor = None,
     ) -> dict:
-        """List quality scores attached to traces.
+        """List quality scores (evaluations, annotations, API scores), newest first.
 
-        Useful for evaluating agent output quality over time.
+        Window: score timestamp from_timestamp (inclusive) to to_timestamp (exclusive);
+        the defaults are the last 30 days.
 
-        Args:
-            project_id: Filter by project ID.
-            from_timestamp: Start of time range (ISO 8601).
-            to_timestamp: End of time range (ISO 8601).
-            name: Filter by score name (e.g. 'accuracy', 'helpfulness').
-            limit: Number of results per page (default 20, max 100).
-            page: Page number (default 1).
+        Each score has one typed ``value`` (number, boolean or string, by ``dataType``),
+        ``comment``/``metadata`` and ``subject``: what the score is attached to
+        (``kind`` trace, observation, session or experiment, and its id).
+
+        Returns ``{"data", "count", "window", "truncated", "cursor"?}``. When truncated,
+        pass cursor back with window.from and window.to as from_timestamp and
+        to_timestamp to read the next page: a cursor is only valid for its window.
         """
-        client = get_client()
+        if trace_id is not None and (err := check_id("trace_id", trace_id)):
+            return {"error": err}
+        if err := check_filters((("name", name),), cursor):
+            return {"error": err}
+        if err := check_resume(cursor, from_timestamp, to_timestamp):
+            return {"error": err}
         try:
-            params: dict = {"page": page, "limit": min(limit, 100)}
-            pid = project_id or (client._default_project_id or None)
-            if pid:
-                params["projectId"] = pid
-            if from_timestamp:
-                params["fromTimestamp"] = from_timestamp
-            if to_timestamp:
-                params["toTimestamp"] = to_timestamp
+            client = get_client()
+            window = resolve_window(from_timestamp, to_timestamp, LIST_WINDOW)
+            params = {
+                "fromTimestamp": iso(window.start),
+                "toTimestamp": iso(window.end),
+                "fields": "details,subject",
+                "limit": limit,
+            }
             if name:
                 params["name"] = name
-
+            if trace_id:
+                params["traceId"] = trace_id
             t0 = time.perf_counter()
-            resp = await client.get("/api/public/scores", params=params)
+            page = await client.paged(SCORES_PATH, params, limit=limit, cursor=cursor)
             duration = time.perf_counter() - t0
-            data = resp.json()
-            scores = data.get("data", [])
-            meta = data.get("meta", {})
-            log.info(
-                "list_scores",
-                count=len(scores),
-                total=meta.get("totalItems"),
-                duration_s=round(duration, 3),
-            )
+            log.info("list_scores", count=len(page.rows), duration_s=round(duration, 3))
             await emit_metric(
                 "langfuse_tool",
                 {"tool": "list_scores"},
-                {"duration_s": duration, "count": len(scores)},
+                {"duration_s": duration, "count": len(page.rows)},
             )
-            return data
+            return {"data": page.rows, "count": len(page.rows), **page_meta(page, window)}
         except (LangfuseError, LangfuseConfigError) as e:
-            return _tool_error("list_scores", e)
+            return tool_error("list_scores", e)

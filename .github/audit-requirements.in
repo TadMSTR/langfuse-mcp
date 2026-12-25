@@ -1,0 +1,6 @@
+# The dependency auditor for ci.yml `audit`, compiled with hashes into
+# audit-requirements.txt so the tool that gates the build can't float. Regenerate after
+# editing:
+#   uv pip compile --generate-hashes --python-version 3.13 \
+#     .github/audit-requirements.in -o .github/audit-requirements.txt
+pip-audit==2.10.1

@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
 
+# Least privilege at the top level. GitHub's default token is WRITE, and nothing goes
+# red when a workflow runs with more than it needs. No job below escalates.
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Test (Python ${{ matrix.python-version }})
@@ -13,63 +18,203 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        id: py
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
+          allow-prereleases: true
 
-      - name: Install dependencies
-        run: pip install ".[dev]" ruff==0.16.0
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+
+      # FROM THE LOCK. `--frozen` installs exactly uv.lock and fails rather than re-resolve,
+      # so a green run is evidence about the set this project pins, not about whatever a
+      # fresh resolve picked today. The ranges in pyproject.toml are checked separately:
+      # the audit job's `uv lock --check` fails if the lock no longer satisfies them.
+      - name: Install dependencies (locked)
+        env:
+          UV_PYTHON: ${{ steps.py.outputs.python-path }}
+        run: uv sync --frozen --extra dev --extra otel
 
       - name: Lint (ruff)
-        run: ruff check .
+        run: uv run --frozen --no-sync ruff check .
 
       - name: Format check (ruff)
-        run: ruff format --check .
+        run: uv run --frozen --no-sync ruff format --check .
 
-      - name: Run tests
-        run: pytest --cov=langfuse_mcp
+      # The coverage floor is in pyproject.toml with its measured number and date.
+      - name: Test
+        run: uv run --frozen --no-sync pytest --cov=langfuse_mcp --cov-report=term-missing
 
+  # DEPENDENCY AUDIT, against the lock.
+  #
+  # `pip-audit --strict .` on a project without a lock re-resolves the declared ranges
+  # and reports on what a fresh install would get today, not on what this project pins
+  # (an audit once read undici 7.29.0 green while the deployed tree ran 7.28.0
+  # with four HIGH advisories).
   audit:
     name: Dependency audit
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
-      - name: Install pip-audit
-        run: pip install pip-audit
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
 
-      - name: Audit dependencies
-        run: pip-audit --strict .
+      # A committed lock nobody checks is a stale file that looks like a pin. This fails
+      # when pyproject.toml changed and uv.lock did not.
+      - name: Lockfile is in sync with pyproject.toml
+        run: uv lock --check
+
+      # Two gates, because they want different responses: a runtime advisory affects the
+      # deployed server, a dev advisory affects only CI. `otel` is on the
+      # runtime side: it is off by default but it is what the process loads when enabled.
+      # --no-emit-project: --strict trips on the project's own versionless entry.
+      - name: Export runtime dependency set
+        run: |
+          uv export --frozen --no-emit-project \
+            --all-extras --no-extra dev \
+            --format pylock.toml -o pylock.runtime.toml
+
+      - name: Export dev dependency set
+        run: |
+          uv export --frozen --no-emit-project \
+            --extra dev \
+            --format pylock.toml -o pylock.dev.toml
+
+      # pip-audit and everything it imports are installed from a hash-locked file: an audit
+      # tool that floats, or whose dependencies resolve fresh each run, can turn a gate
+      # green. Regenerate .github/audit-requirements.txt from audit-requirements.in.
+      - name: Install the auditor (hash-locked)
+        run: |
+          uv venv .audit-venv
+          uv pip install --python .audit-venv --require-hashes -r .github/audit-requirements.txt
+
+      # Each in its own directory: PEP 751 makes both `pylock.*.toml` names valid, so
+      # `pip-audit --locked .` would read and merge both, and lose which side a finding is
+      # on.
+      # No --ignore-vuln without a dated, ticket-referenced reason next to it.
+      - name: Audit runtime dependencies
+        run: |
+          mkdir -p .audit-runtime && cp pylock.runtime.toml .audit-runtime/pylock.toml
+          .audit-venv/bin/pip-audit --strict --locked .audit-runtime
+
+      - name: Audit dev dependencies
+        run: |
+          mkdir -p .audit-dev && cp pylock.dev.toml .audit-dev/pylock.toml
+          .audit-venv/bin/pip-audit --strict --locked .audit-dev
+
+      # The tools that build the wheel and the image, and the auditor itself, are pinned
+      # outside uv.lock, so the lock audits above never see them.
+      - name: Audit build and audit tools
+        run: |
+          .audit-venv/bin/pip-audit --strict --disable-pip --require-hashes -r .github/build-requirements.txt
+          .audit-venv/bin/pip-audit --strict --disable-pip --require-hashes -r .github/audit-requirements.txt
 
   build:
     name: Build distribution
     runs-on: ubuntu-latest
     needs: test
+
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
+      # Same hash-locked set as release.yml, so CI builds the artefact the release will.
       - name: Install build tools
-        run: pip install build
+        run: pip install --require-hashes -r .github/build-requirements.txt
 
       - name: Build sdist and wheel
-        run: python -m build
+        run: python -m build --no-isolation
 
-      - name: Verify wheel installs
+      # An empty wheel builds green and nothing else notices until someone installs it.
+      # Both entry points are checked.
+      - name: Verify wheel contents
         run: |
           pip install dist/*.whl
-          python -c "import langfuse_mcp; print('install ok')"
+          python -c "import langfuse_mcp, langfuse_mcp.server; print('import ok', langfuse_mcp.__version__)"
+          command -v langfuse-mcp
+
+  # THE IMAGE, BUILT AND RUN THE WAY A DEPLOY WILL RUN IT.
+  #
+  # release.yml pushes this Dockerfile to GHCR on a tag; this job proves on every change
+  # that it builds and that the fail-closed startup holds in the image, not only in the
+  # Python tests: read-only root, no token -> non-zero exit; with a token, /health 200
+  # unauthenticated and /mcp 401 without a bearer. The keys are throwaway test values: the
+  # server refuses to start without them, and nothing here reaches a Langfuse.
+  image:
+    name: Image smoke test
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        run: docker build -t langfuse-mcp:ci .
+
+      - name: No token -> refuses to start
+        env:
+          TEST_PK: pk-lf-test-abc123
+          TEST_SK: sk-lf-test-xyz789
+        run: |
+          set +e
+          docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+            -e LANGFUSE_PUBLIC_KEY="$TEST_PK" -e LANGFUSE_SECRET_KEY="$TEST_SK" \
+            -e LANGFUSE_MCP_PORT=8512 langfuse-mcp:ci
+          code=$?
+          echo "exit code: $code"
+          test "$code" -ne 0
+
+      - name: With token -> /health 200, /mcp 401 without bearer
+        # Throwaway values, in env rather than inline: a literal `Authorization: Bearer`
+        # in a curl line is what gitleaks' curl-auth-header rule flags.
+        env:
+          SMOKE_TOKEN: ci-token-0123456789abcdef
+          WRONG_TOKEN: wrong-token-0123456789
+          TEST_PK: pk-lf-test-abc123
+          TEST_SK: sk-lf-test-xyz789
+        run: |
+          docker run -d --name lm --read-only --cap-drop ALL \
+            --security-opt no-new-privileges -p 127.0.0.1:8512:8512 \
+            -e LANGFUSE_MCP_PORT=8512 -e LANGFUSE_MCP_API_TOKEN="$SMOKE_TOKEN" \
+            -e LANGFUSE_PUBLIC_KEY="$TEST_PK" -e LANGFUSE_SECRET_KEY="$TEST_SK" \
+            -e LANGFUSE_BASE_URL=http://langfuse.invalid:3000 langfuse-mcp:ci
+          curl -sS --retry 15 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8512/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8512/health)" = 200
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8512/mcp)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $WRONG_TOKEN" http://127.0.0.1:8512/mcp)" = 401
+          test "$(docker inspect -f '{{.Config.User}}' lm)" = "65534:65534"
+          for _ in $(seq 1 30); do
+            s=$(docker inspect -f '{{.State.Health.Status}}' lm)
+            [ "$s" = healthy ] && break; sleep 2
+          done
+          echo "health: $s"; test "$s" = healthy
+
+      - name: Container log on failure
+        if: failure()
+        run: docker logs lm || true

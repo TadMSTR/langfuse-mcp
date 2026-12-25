@@ -13,3 +13,8 @@ htmlcov/
 *.core
 core.*
 *.log
+.audit-runtime/
+.audit-dev/
+.audit-venv/
+pylock.*.toml
+.ruff_cache/
