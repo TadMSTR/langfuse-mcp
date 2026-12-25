@@ -118,9 +118,14 @@ _warned: set[str] = set()
 
 
 def _warn_once(sink: str) -> None:
+    """Call from an except block. Logs the exception's class only: a sink's connect or
+    import error can carry its URL or token (NATS_URL with a password, INFLUXDB_TOKEN)."""
     if sink not in _warned:
         _warned.add(sink)
-        structlog.get_logger().warning(f"{sink}_init_failed", exc_info=True)
+        exc = sys.exc_info()[0]
+        structlog.get_logger().warning(
+            f"{sink}_init_failed", error_type=exc.__name__ if exc else None
+        )
 
 
 _influx_client = None

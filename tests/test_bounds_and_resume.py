@@ -357,6 +357,23 @@ async def test_a_configured_sink_that_cannot_load_is_logged_once(monkeypatch, ca
     assert capsys.readouterr().out.count("influxdb_init_failed") == 1
 
 
+async def test_sink_failure_log_carries_no_exception_text(monkeypatch, capsys):
+    secret = "nats://agent:s3cr3t-pass@nats.invalid:4222"
+
+    async def refuse(url):
+        raise OSError(f"could not connect to {url}")
+
+    monkeypatch.setenv("NATS_URL", secret)
+    monkeypatch.setattr(obsv, "_nats_client", None)
+    monkeypatch.setattr(obsv, "_warned", set())
+    fake_nats = type("nats", (), {"connect": staticmethod(refuse)})
+    monkeypatch.setitem(__import__("sys").modules, "nats", fake_nats)
+    await obsv.emit_metric("langfuse_tool", {"tool": "x"}, {"duration_s": 0})
+    out = capsys.readouterr().out
+    assert "nats_init_failed" in out and "OSError" in out
+    assert "s3cr3t-pass" not in out
+
+
 def test_influx_extra_provides_the_module_the_code_imports():
     text = (ROOT / "pyproject.toml").read_text()
     assert "influxdb3-python" in text and '"influxdb-client' not in text
