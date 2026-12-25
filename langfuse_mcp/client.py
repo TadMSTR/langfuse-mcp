@@ -89,8 +89,11 @@ def _parse_iso(name: str, raw: str) -> datetime:
     try:
         t = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
     except ValueError:
+        # The caller's value goes into the error and the tool_error log line: quote 64
+        # characters of it at most.
+        shown = f"{raw[:64]!r}..." if len(raw) > 64 else repr(raw)
         raise LangfuseConfigError(
-            f"{name}: {raw!r} is not an ISO 8601 timestamp (e.g. 2026-12-01T00:00:00Z)."
+            f"{name}: {shown} is not an ISO 8601 timestamp (e.g. 2026-12-01T00:00:00Z)."
         ) from None
     if t.tzinfo is None:
         t = t.replace(tzinfo=UTC)

@@ -22,6 +22,7 @@ from ._common import (
     Cursor,
     FromTimestamp,
     ToTimestamp,
+    check_filters,
     check_id,
     cut_io,
     page_meta,
@@ -133,6 +134,8 @@ def register(mcp) -> None:
         Returns ``{"session_id", "traces", "count", "window", "truncated", "cursor"?}``.
         """
         if err := check_id("session_id", session_id):
+            return {"error": err}
+        if err := check_filters(cursor=cursor):
             return {"error": err}
         try:
             client = get_client()

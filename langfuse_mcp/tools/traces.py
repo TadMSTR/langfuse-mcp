@@ -24,12 +24,15 @@ from ..client import (
 )
 from ..observability import emit_metric
 from ._common import (
+    MAX_EXPAND_KEYS,
     READ_ONLY,
     Cursor,
     FromTimestamp,
     ToTimestamp,
     cast_prices,
+    check_filters,
     check_id,
+    check_text,
     cut_io,
     page_meta,
     possibly_cut_metadata,
@@ -45,10 +48,20 @@ _TREE_FIELDS = "core,basic,io,metadata,model,usage,metrics,trace_context"
 _OBSERVATION_FIELDS = "core,basic,time,io,metadata,model,usage,prompt,metrics,trace_context"
 
 
+# Trace ids per Metrics query. The query travels as one GET parameter, and a Node server
+# refuses a request line past 16 KiB (431); 100 uuid-sized ids keep it near 5 KiB.
+COST_IDS_PER_QUERY = 100
+
+
 async def _trace_costs(client, window, trace_ids: list[str]) -> dict[str, dict]:
-    """Cost and observation count per trace, in one Metrics query."""
-    if not trace_ids:
-        return {}
+    """Cost and observation count per trace, one Metrics query per COST_IDS_PER_QUERY ids."""
+    out: dict[str, dict] = {}
+    for i in range(0, len(trace_ids), COST_IDS_PER_QUERY):
+        out.update(await _trace_costs_chunk(client, window, trace_ids[i : i + COST_IDS_PER_QUERY]))
+    return out
+
+
+async def _trace_costs_chunk(client, window, trace_ids: list[str]) -> dict[str, dict]:
     rows = await client.metrics(
         {
             "view": "observations",
@@ -115,6 +128,8 @@ def register(mcp) -> None:
             for kind, value in (("user_id", user_id), ("session_id", session_id)):
                 if value is not None and (err := check_id(kind, value)):
                     return {"error": err}
+            if err := check_filters((("name", name),), cursor):
+                return {"error": err}
             filters = (
                 [{"type": "string", "column": "traceName", "operator": "=", "value": name}]
                 if name
@@ -261,6 +276,11 @@ def register(mcp) -> None:
             if value is not None and (err := check_id(kind, value)):
                 return {"error": err}
         keys = [k for k in (expand_metadata or []) if k]
+        if len(keys) > MAX_EXPAND_KEYS:
+            return {"error": f"expand_metadata: at most {MAX_EXPAND_KEYS} keys, got {len(keys)}"}
+        for k in keys:
+            if err := check_text("expand_metadata key", k):
+                return {"error": err}
         bad = [k for k in keys if "," in k]
         if bad:
             return {"error": f"expand_metadata keys may not contain a comma: {bad!r}"}

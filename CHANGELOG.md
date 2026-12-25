@@ -63,6 +63,12 @@ Scores API v3). The v1 reads 0.1.x used return 404 once a v4 server is cut over 
   `LANGFUSE_MCP_MAX_OBSERVATION_CHARS`. A cut field carries `input_truncated_chars` /
   `output_truncated_chars`.
 - Every tool is annotated `readOnlyHint` and `idempotentHint`.
+- Free-text arguments (`name`, `model`, `expand_metadata` keys, at most 50) are refused over
+  256 characters or with a control or invisible format character, and a `cursor` that is not
+  printable ASCII, before any request. Error messages quote a refused value cut to 64
+  characters.
+- `list_traces` looks up trace costs 100 traces per Metrics query, so a large `limit` stays
+  under the server's request-line limit.
 - `langfuse_mcp.__version__`.
 - CI: lint (ruff, pinned 0.17.3, explicit ruleset), tests, lock audit, build, and an
   image build and smoke test; Python 3.11-3.14; top-level `contents: read`; hash-pinned

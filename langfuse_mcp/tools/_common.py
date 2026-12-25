@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Annotated, Any
 
 import structlog
@@ -19,6 +20,15 @@ READ_ONLY = ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHin
 # match before a trailing newline.
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-.:]{0,255}")
 
+# Free-text filter values (trace name, model, score name, metadata key) are names other
+# programs chose, so no narrow alphabet fits them. They still go upstream: bound the length
+# and refuse control and invisible format characters (Unicode Cc, Cf).
+MAX_TEXT_CHARS = 256
+# meta.cursor is opaque (base64 on Langfuse 4.82.0). Pass back only printable ASCII.
+_CURSOR = re.compile(r"[\x21-\x7e]{1,4096}")
+MAX_EXPAND_KEYS = 50
+# How much of a refused value an error message quotes.
+_ECHO_CHARS = 64
 # events_core keeps leftUTF8(value, 200) of every metadata value; a value of exactly this
 # length may have been cut (Phase 0 of the v0.2.0 build, Langfuse 4.82.0).
 METADATA_CUT_CHARS = 200
@@ -41,10 +51,46 @@ def tool_error(tool: str, err: Exception) -> dict:
     return {"error": str(err)}
 
 
+def echo(value: str) -> str:
+    """A refused caller value, quoted and cut, for an error message."""
+    if len(value) > _ECHO_CHARS:
+        return f"{value[:_ECHO_CHARS]!r}... ({len(value)} characters)"
+    return repr(value)
+
+
 def check_id(kind: str, value: str) -> str | None:
     """None if `value` is a usable id, else the error message."""
     if not _SAFE_ID.fullmatch(value):
-        return f"Invalid {kind}: {value!r}"
+        return f"Invalid {kind}: {echo(value)}"
+    return None
+
+
+def check_text(kind: str, value: str) -> str | None:
+    """None if `value` is a usable free-text filter value, else the error message."""
+    if not value or len(value) > MAX_TEXT_CHARS:
+        return f"Invalid {kind}: must be 1-{MAX_TEXT_CHARS} characters, got {len(value)}."
+    if any(unicodedata.category(ch) in ("Cc", "Cf") for ch in value):
+        return f"Invalid {kind}: contains a control or format character: {echo(value)}"
+    return None
+
+
+def check_cursor(value: str) -> str | None:
+    """None if `value` can be a meta.cursor from an earlier response, else the error."""
+    if not _CURSOR.fullmatch(value):
+        return f"Invalid cursor: {echo(value)}"
+    return None
+
+
+def check_filters(
+    texts: tuple[tuple[str, str | None], ...] = (), cursor: str | None = None
+) -> str | None:
+    """The first error among optional free-text values and an optional cursor, or None.
+    An empty value is no filter, as the tools treat it."""
+    for kind, value in texts:
+        if value and (err := check_text(kind, value)):
+            return err
+    if cursor:
+        return check_cursor(cursor)
     return None
 
 

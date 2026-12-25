@@ -17,6 +17,7 @@ from ._common import (
     FromTimestamp,
     ToTimestamp,
     cast_prices,
+    check_filters,
     page_meta,
     tool_error,
 )
@@ -52,6 +53,8 @@ def register(mcp) -> None:
 
         Returns ``{"data", "count", "window", "truncated", "cursor"?}``.
         """
+        if err := check_filters((("model", model),), cursor):
+            return {"error": err}
         try:
             client = get_client()
             window = resolve_window(from_timestamp, to_timestamp, LIST_WINDOW)
@@ -99,6 +102,8 @@ def register(mcp) -> None:
         Returns ``{"by_model": {<model>: {"call_count", "input_tokens", "output_tokens",
         "total_tokens", "total_cost"}}, "totals": {...}, "window"}``.
         """
+        if err := check_filters((("model", model),)):
+            return {"error": err}
         try:
             client = get_client()
             window = resolve_window(from_timestamp, to_timestamp, COST_WINDOW)
