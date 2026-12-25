@@ -1,13 +1,89 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] — unreleased
+
+Langfuse v4. Every tool now reads through the v4 APIs (Observations API v2, Metrics API v2,
+Scores API v3). The v1 reads 0.1.x used return 404 once a v4 server is cut over to
+`events_only`. **Requires Langfuse v4** (in `dual` mode with
+`LANGFUSE_MIGRATION_V4_ALLOW_PREVIEW_OPT_IN=true`, or after the cutover); Langfuse v3 needs
+0.1.x.
+
+### Breaking
+
+- **Tool arguments.** The tool names are unchanged; their arguments are not:
+  - `project_id` is gone from every tool. A Langfuse key pair is scoped to one project, and the
+    v1 `projectId` parameter was ignored. `LANGFUSE_DEFAULT_PROJECT_ID` is no longer read.
+  - `page` is replaced by `cursor` (`list_traces`, `list_generations`, `list_scores`). Pass
+    back the `cursor` a response returned.
+  - `list_sessions` takes `order_by` (`count`, `cost`, `traces`) and no `page`: it is a top-N.
+  - `get_trace` and `get_session` take an optional `from_timestamp` / `to_timestamp` window
+    (default: the last 30 days). A trace older than the window is not found.
+  - `limit` is capped at 1,000 (100 for `list_scores`), and validated.
+- **Response shapes.** The v1 objects are gone, because Langfuse v4 has none:
+  - `list_traces` returns `{"traces": [...]}`, one row per trace built from its root
+    observation: `traceId`, `traceName`, `startTime`, `endTime`, `latency`, `tags`,
+    `sessionId`, `userId`, `environment`, `totalCost`, `observationCount`. No input/output.
+  - `get_trace` returns the observation tree (`tree`, each node with `children`), plus
+    `trace_name`, `tags`, `observation_count`, `total_cost`.
+  - `list_sessions` returns `{"sessions": [{"session_id", "traces", "observations",
+    "total_cost"}]}`; `get_session` returns the session's traces (root observations).
+  - `list_generations` returns v2 rows: `usageDetails`, `inputUsage`/`outputUsage`/
+    `totalUsage`, `costDetails`, `inputCost`/`outputCost`/`totalCost`, prices as numbers.
+  - `get_cost_summary` per-model keys are `call_count`, `input_tokens`, `output_tokens`,
+    `total_tokens`, `total_cost` (were `prompt_tokens`, `completion_tokens`); the totals have
+    the same keys and no `pages_fetched`/`total_items`.
+  - `list_scores` returns Scores v3 rows: one typed `value`, and `subject` in place of the
+    flat `traceId`/`observationId`/`sessionId`.
+  - Every list response carries `window`, `truncated` and, when more rows exist, `cursor`.
+- **v4 metadata keys.** Langfuse v4 returns OpenTelemetry resource and scope attributes as
+  flat dotted keys (`resourceAttributes.service.name`), where v1 nested them.
+- `LangfuseClient.get()` returns the decoded JSON, not the `httpx.Response`, and refuses any
+  path but the three v4 read paths. A missing key raises `LangfuseConfigError` (was
+  `RuntimeError`), and a tool returns it as an `{"error": ...}` envelope.
 
 ### Added
 
-- Standard CI workflow (`ci.yml`) — ruff (pinned `ruff==0.16.0`) + pytest + pip-audit + build.
-- Release workflow (`release.yml`) — a `vX.Y.Z` tag cuts a source-only GitHub Release.
-- Explicit ruff config (`select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]`) pinning the
-  enforced ruleset against ruff's widening defaults.
+- **`get_observation`**: one observation by id, with input, output and metadata in full.
+  It returns secret-bearing content when a secret was written into the trace; see
+  SECURITY.md.
+- **HTTP transport.** `LANGFUSE_MCP_PORT` serves streamable HTTP on `/mcp` with a mandatory
+  bearer token (`LANGFUSE_MCP_API_TOKEN`, at least 16 characters), a loopback bind unless
+  `LANGFUSE_MCP_ALLOW_NONLOOPBACK=1`, an unauthenticated `/health` (exact path, never calls
+  Langfuse) and FastMCP's Host/Origin guard (`LANGFUSE_MCP_ALLOWED_HOSTS`). stdio stays the
+  default. The default port is **8512**.
+- **Container image** `ghcr.io/tadmstr/langfuse-mcp`, published by `release.yml` on a tag:
+  two-stage Dockerfile on a digest-pinned `python:3.13-slim`, installed from `uv.lock`
+  (`uv sync --frozen`), uid 65534, read-only-root ready (`LOG_FILE` empty), HEALTHCHECK on
+  `/health`. The release notes carry `ghcr.io/tadmstr/langfuse-mcp:<tag>@sha256:<digest>`.
+- `deploy/docker-compose.langfuse-mcp.yml`, a commented compose service (`read_only`,
+  `cap_drop: ALL`, `no-new-privileges`, `mem_limit`, loopback publish).
+- `uv.lock`; CI installs from it, checks it against `pyproject.toml` and audits it with
+  `pip-audit`. Dependencies are now bounded ranges (`fastmcp>=4.0.11,<5`).
+- Response limits: `LANGFUSE_MCP_MAX_PAGES`, `LANGFUSE_MCP_MAX_IO_CHARS`,
+  `LANGFUSE_MCP_MAX_OBSERVATION_CHARS`. A cut field carries `input_truncated_chars` /
+  `output_truncated_chars`.
+- Every tool is annotated `readOnlyHint` and `idempotentHint`.
+- `langfuse_mcp.__version__`.
+- CI: lint (ruff, pinned 0.17.3, explicit ruleset), tests, lock audit, build, and an
+  image build and smoke test; Python 3.11-3.14; top-level `contents: read`; hash-pinned
+  build tools. A test fails on any Langfuse v1 read path in the package. (This replaces the
+  unreleased CI and source-only release workflow added after 0.1.2.)
+
+### Fixed
+
+- **`get_cost_summary` stopped at 5,000 generations** (50 pages of 100) and left cache tokens
+  out of its input count, so its totals were wrong on any busy window. It is now one Metrics
+  v2 query over the whole window, and `input_tokens` includes cache reads and writes.
+- A configuration error (a missing key) escaped the tools as an exception; it is now an
+  error envelope like any upstream error.
+- `list_generations` / `get_cost_summary` 0.1.2 described their path as "v2 Observations API"
+  while calling the v1 `/api/public/observations`.
+
+### Changed
+
+- `release.yml` follows loki-mcp 0.3.0's: build job with a tag/version check, GitHub release,
+  image publish with no Actions cache in the `packages: write` job, digest in the notes.
+- `ecosystem.config.js` is now a generic PM2 example of HTTP mode, with no host paths.
 
 ## [0.1.2] — 2026-06-06
 

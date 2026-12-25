@@ -1,0 +1,82 @@
+# langfuse-mcp: compose service fragment for a stack that already runs Langfuse v4.
+#
+# THIS IS NOT A RUNNABLE STACK. It is the service block to adapt into the compose file
+# next to your `langfuse-web` service. Adapt LANGFUSE_BASE_URL, the network and the
+# published port; everything else carries over.
+#
+# Verified before this file was written: the image runs with read_only, cap_drop ALL and
+# no-new-privileges, refuses to start without the keys or the token, reports healthy, and
+# answers /health 200 and /mcp 401 without the bearer. Idle memory measured at 82 MiB.
+
+services:
+  langfuse-mcp:
+    # Pin tag AND digest. The digest is printed in the GitHub release notes for the tag;
+    # :latest also exists and must not be what a deploy pulls. The placeholder below does
+    # not parse until you replace it, so a verbatim paste fails instead of pulling a tag.
+    image: ghcr.io/tadmstr/langfuse-mcp:v0.2.0@sha256:<digest-from-the-v0.2.0-release-notes>
+    container_name: langfuse-mcp
+    restart: unless-stopped
+    user: "65534:65534" # the image's USER; not 1000, the usual operator uid
+    read_only: true # logs go to stderr (LOG_FILE is baked empty); nothing is written
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: "0.5"
+    ports:
+      # Loopback only. THIS is the exposure control, not the bind address inside the
+      # container (the image binds 0.0.0.0 on purpose). Clients reach it as
+      # localhost:8512. The Host/Origin guard compares hostnames only (see SECURITY.md),
+      # so publishing another port needs no change; reaching it under another hostname
+      # does, or every call gets 421 Misdirected Request.
+      - "127.0.0.1:8512:8512"
+    environment:
+      # Container-to-container by service name. NOT localhost:3000: that is this
+      # container's own loopback. Pointed there it still starts, still reports HEALTHY,
+      # and every tool fails.
+      - LANGFUSE_BASE_URL=http://langfuse-web:3000
+      # A Langfuse API key pair is scoped to one project. Every tool reads with it, and
+      # get_observation returns observation content in full: use a key for the project the
+      # callers may read, nothing wider.
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_MCP_PUBLIC_KEY}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_MCP_SECRET_KEY}
+      # Baked into the image too; repeated so the widened bind is visible here.
+      - LANGFUSE_MCP_HOST=0.0.0.0
+      - LANGFUSE_MCP_ALLOW_NONLOOPBACK=1
+      - LANGFUSE_MCP_PORT=8512
+      # The Host values agents send through the publish above. No wildcard: `*` would
+      # turn the DNS-rebinding check off. FastMCP compares the hostname only and always
+      # allows 127.0.0.1, localhost and ::1, plus the address the server is bound to.
+      - LANGFUSE_MCP_ALLOWED_HOSTS=localhost:8512,127.0.0.1:8512,[::1]:8512
+      # MANDATORY, at least 16 characters; the process refuses to start without it.
+      #
+      # Residual to weigh at deploy: clients send this token to the loopback publish.
+      # While the container is stopped or restarting the port is free, and another local
+      # user could bind it and receive the token from the next client call. Either accept
+      # that window explicitly, or have clients reach a path a host process can't bind.
+      #
+      # Set LANGFUSE_MCP_TOKEN in the stack's .env (mode 600). The server accepts one
+      # token, so every client shares it: one compromised client exposes it for all of
+      # them, and rotating it means updating every client.
+      # Generate: python3 -c "import secrets; print(secrets.token_hex(32))"
+      - LANGFUSE_MCP_API_TOKEN=${LANGFUSE_MCP_TOKEN}
+      - LOG_LEVEL=INFO
+      # OTEL is off by default. Set the endpoint only if the collector is reachable from
+      # this service's network; otherwise the exporter fails quietly. gRPC 4317, by name:
+      # - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+    depends_on:
+      - langfuse-web
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
+    # The network `langfuse-web` is on. Host-process clients use the loopback publish.
+    networks:
+      - langfuse
+
+# For reference only: the target stack already declares it. Take the service block.
+networks:
+  langfuse:
+    external: true
