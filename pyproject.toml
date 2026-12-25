@@ -4,28 +4,46 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "langfuse-mcp"
-version = "0.1.2"
+version = "0.2.0"
+description = "Read-only FastMCP server for Langfuse v4: traces, observations, sessions, cost and scores"
+readme = "README.md"
 requires-python = ">=3.11"
+keywords = ["mcp", "langfuse", "observability", "llm", "fastmcp"]
+# BOUNDED RANGES, NOT BARE FLOORS (repo-standards' Dependencies block; a bare
+# `fastmcp>=2.0` once resolved two majors past anything tested). Measured 2026-12-25:
+#   fastmcp   4.x, floor and ceiling on one major (loki-mcp 0.3.0 runs 4.1.8; the HTTP
+#             transport's host_origin_protection needs 4.x).
+#   httpx     0.x, so the MINOR is the breaking boundary.
+#   pydantic  imported directly (Field constraints on tool arguments).
 dependencies = [
-    "fastmcp>=2.0",
-    "httpx>=0.27",
-    "structlog>=24.0",
+    "fastmcp>=4.0.11,<5",
+    "httpx>=0.27,<0.29",
+    "structlog>=24.0,<27.0",
+    "pydantic>=2.0,<3",
 ]
+
+[project.urls]
+Homepage = "https://github.com/TadMSTR/langfuse-mcp"
+Repository = "https://github.com/TadMSTR/langfuse-mcp"
+Issues = "https://github.com/TadMSTR/langfuse-mcp/issues"
+Changelog = "https://github.com/TadMSTR/langfuse-mcp/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 observability = [
-    "influxdb-client>=1.40",
-    "nats-py>=2.0",
+    "influxdb-client>=1.40,<2",
+    "nats-py>=2.0,<3",
 ]
 otel = [
-    "opentelemetry-sdk>=1.20",
-    "opentelemetry-exporter-otlp-proto-grpc>=1.20",
+    "opentelemetry-sdk>=1.20,<2",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.20,<2",
 ]
 dev = [
-    "pytest>=8.0",
-    "pytest-asyncio>=0.23",
-    "respx>=0.21",
-    "pytest-cov>=4.0",
+    "pytest>=8.0,<10",
+    "pytest-asyncio>=0.23,<2",
+    "respx>=0.21,<0.24",
+    "pytest-cov>=4.0,<8",
+    # Pinned exactly: an unpinned formatter is a gate whose result depends on when it ran.
+    "ruff==0.17.3",
 ]
 
 [project.scripts]
@@ -36,6 +54,7 @@ include = ["langfuse_mcp*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 line-length = 100

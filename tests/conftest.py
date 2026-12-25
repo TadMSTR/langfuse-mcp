@@ -1,5 +1,10 @@
 """Shared fixtures for langfuse-mcp tests."""
 
+from __future__ import annotations
+
+import json
+from urllib.parse import parse_qs, urlparse
+
 import pytest
 
 import langfuse_mcp.client as client_module
@@ -7,84 +12,46 @@ import langfuse_mcp.client as client_module
 BASE_URL = "http://localhost:3000"
 PUBLIC_KEY = "pk-lf-test-abc123"
 SECRET_KEY = "sk-lf-test-xyz789"
-DEFAULT_PROJECT_ID = "proj-test-001"
 
-TRACES_RESPONSE = {
-    "data": [
-        {
-            "id": "trace-abc123",
-            "name": "pipeline-run",
-            "timestamp": "2026-05-25T10:00:00.000Z",
-            "latency": 1234,
-            "totalCost": 0.0042,
-            "input": "What is the status?",
-            "output": "All systems nominal.",
-        }
-    ],
-    "meta": {"page": 1, "limit": 20, "totalItems": 1, "totalPages": 1},
-}
+OBS_PATH = "/api/public/v2/observations"
+METRICS_PATH = "/api/public/v2/metrics"
+SCORES_PATH = "/api/public/v3/scores"
 
-TRACE_DETAIL_RESPONSE = {
-    "id": "trace-abc123",
-    "name": "pipeline-run",
-    "timestamp": "2026-05-25T10:00:00.000Z",
-    "observations": [
-        {
-            "id": "obs-001",
-            "type": "GENERATION",
-            "model": "claude-sonnet-4-6",
-            "usage": {"input": 100, "output": 50},
-            "calculatedTotalCost": 0.0042,
-        }
-    ],
-}
 
-GENERATIONS_RESPONSE = {
-    "data": [
-        {
-            "id": "gen-001",
-            "model": "claude-sonnet-4-6",
-            "usage": {"input": 100, "output": 50},
-            "calculatedTotalCost": 0.0042,
-            "latency": 800,
-        }
-    ],
-    "meta": {"page": 1, "limit": 20, "totalItems": 1, "totalPages": 1},
-}
+def query(request) -> dict[str, str]:
+    """A recorded request's query string, one value per key."""
+    return {k: v[0] for k, v in parse_qs(urlparse(str(request.url)).query).items()}
 
-SESSIONS_RESPONSE = {
-    "data": [
-        {
-            "id": "session-xyz",
-            "createdAt": "2026-05-25T09:00:00.000Z",
-            "countTraces": 3,
-        }
-    ],
-    "meta": {"page": 1, "limit": 20, "totalItems": 1, "totalPages": 1},
-}
 
-SCORES_RESPONSE = {
-    "data": [
-        {
-            "id": "score-001",
-            "traceId": "trace-abc123",
-            "name": "accuracy",
-            "value": 0.95,
-            "timestamp": "2026-05-25T10:01:00.000Z",
-        }
-    ],
-    "meta": {"page": 1, "limit": 20, "totalItems": 1, "totalPages": 1},
-}
+def metrics_query(request) -> dict:
+    return json.loads(query(request)["query"])
+
+
+def page(rows: list[dict], cursor: str | None = None) -> dict:
+    meta: dict = {}
+    if cursor is not None:
+        meta["cursor"] = cursor
+    return {"data": rows, "meta": meta}
+
+
+def obs(oid: str, trace: str = "t1", parent: str | None = None, **kw) -> dict:
+    """An Observations v2 row with the core group, plus whatever groups kw adds."""
+    return {
+        "id": oid,
+        "traceId": trace,
+        "startTime": kw.pop("startTime", "2026-12-25T20:00:00.000Z"),
+        "endTime": "2026-12-25T20:00:01.000Z",
+        "projectId": "p1",
+        "parentObservationId": parent,
+        "type": kw.pop("type", "SPAN"),
+        **kw,
+    }
 
 
 @pytest.fixture(autouse=True)
 def reset_client_singleton():
     client_module._client = None
     yield
-    if client_module._client:
-        import asyncio
-
-        asyncio.get_event_loop().run_until_complete(client_module._client.close())
     client_module._client = None
 
 
@@ -93,4 +60,10 @@ def mock_env(monkeypatch):
     monkeypatch.setenv("LANGFUSE_BASE_URL", BASE_URL)
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", PUBLIC_KEY)
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", SECRET_KEY)
-    monkeypatch.setenv("LANGFUSE_DEFAULT_PROJECT_ID", DEFAULT_PROJECT_ID)
+    monkeypatch.setenv("LOG_FILE", "")
+    for var in (
+        "LANGFUSE_MCP_MAX_PAGES",
+        "LANGFUSE_MCP_MAX_IO_CHARS",
+        "LANGFUSE_MCP_MAX_OBSERVATION_CHARS",
+    ):
+        monkeypatch.delenv(var, raising=False)

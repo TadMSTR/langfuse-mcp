@@ -3,182 +3,165 @@
 from __future__ import annotations
 
 import time
-from collections import defaultdict
+from datetime import timedelta
+from typing import Annotated
 
 import structlog
+from pydantic import Field
 
-from ..client import LangfuseConfigError, LangfuseError, get_client
+from ..client import LangfuseConfigError, LangfuseError, get_client, resolve_window
 from ..observability import emit_metric
+from ._common import (
+    READ_ONLY,
+    Cursor,
+    FromTimestamp,
+    ToTimestamp,
+    cast_prices,
+    page_meta,
+    tool_error,
+)
 
 log = structlog.get_logger(__name__)
 
-_MAX_COST_PAGES = 50  # hard cap to prevent runaway pagination
+LIST_WINDOW = timedelta(hours=24)
+COST_WINDOW = timedelta(days=7)
 
-
-def _tool_error(tool: str, err: Exception) -> dict:
-    log.error("tool_error", tool=tool, error=str(err))
-    return {"error": str(err)}
+_GENERATION = {"type": "string", "column": "type", "operator": "=", "value": "GENERATION"}
 
 
 def register(mcp) -> None:
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def list_generations(
-        project_id: str | None = None,
-        from_timestamp: str | None = None,
-        to_timestamp: str | None = None,
-        model: str | None = None,
-        limit: int = 20,
-        page: int = 1,
+        from_timestamp: FromTimestamp = None,
+        to_timestamp: ToTimestamp = None,
+        model: Annotated[
+            str | None, Field(description="Exact model name, e.g. 'claude-opus-5-5'.")
+        ] = None,
+        limit: Annotated[int, Field(ge=1, le=1000)] = 20,
+        cursor: Cursor = None,
     ) -> dict:
-        """List LLM generation events from Langfuse.
+        """List LLM generation observations, newest first.
 
-        Returns model, prompt tokens, completion tokens, total cost, and latency
-        per generation event.
+        Window: the defaults are the last 24 hours, and the window used is in the
+        response.
 
-        Args:
-            project_id: Filter by project ID.
-            from_timestamp: Start of time range (ISO 8601).
-            to_timestamp: End of time range (ISO 8601).
-            model: Filter by model name (e.g. 'gpt-4o', 'claude-sonnet-4-6').
-            limit: Number of results per page (default 20, max 100).
-            page: Page number (default 1).
+        Each row has id, traceId, name, startTime, model, usageDetails (including cache
+        tokens), inputUsage/outputUsage/totalUsage, costDetails, inputCost/outputCost/
+        totalCost, prices (numbers, or null when the model has no price), latency and
+        timeToFirstToken. No input/output: use get_observation for that.
+
+        Returns ``{"data", "count", "window", "truncated", "cursor"?}``.
         """
-        client = get_client()
         try:
-            params: dict = {"page": page, "limit": min(limit, 100)}
-            pid = project_id or (client._default_project_id or None)
-            if pid:
-                params["projectId"] = pid
-            if from_timestamp:
-                params["fromTimestamp"] = from_timestamp
-            if to_timestamp:
-                params["toTimestamp"] = to_timestamp
-            if model:
-                params["model"] = model
-
-            t0 = time.perf_counter()
-            # /api/public/generations removed in Langfuse v3 — use Observations API (LFUSE-1)
-            params["type"] = "GENERATION"
-            resp = await client.get("/api/public/observations", params=params)
-            duration = time.perf_counter() - t0
-            data = resp.json()
-            generations = data.get("data", [])
-            meta = data.get("meta", {})
-            log.info(
-                "list_generations",
-                count=len(generations),
-                total=meta.get("totalItems"),
-                duration_s=round(duration, 3),
+            client = get_client()
+            window = resolve_window(from_timestamp, to_timestamp, LIST_WINDOW)
+            filters = (
+                [{"type": "string", "column": "model", "operator": "=", "value": model}]
+                if model
+                else None
             )
+            t0 = time.perf_counter()
+            page = await client.observations(
+                window,
+                fields="core,basic,model,usage,metrics",
+                limit=limit,
+                cursor=cursor,
+                filters=filters,
+                type="GENERATION",
+            )
+            rows = [cast_prices(dict(r)) for r in page.rows]
+            duration = time.perf_counter() - t0
+            log.info("list_generations", count=len(rows), duration_s=round(duration, 3))
             await emit_metric(
                 "langfuse_tool",
                 {"tool": "list_generations"},
-                {"duration_s": duration, "count": len(generations)},
+                {"duration_s": duration, "count": len(rows)},
             )
-            return data
+            return {"data": rows, "count": len(rows), **page_meta(page, window)}
         except (LangfuseError, LangfuseConfigError) as e:
-            return _tool_error("list_generations", e)
+            return tool_error("list_generations", e)
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def get_cost_summary(
-        project_id: str | None = None,
-        from_timestamp: str | None = None,
-        to_timestamp: str | None = None,
-        model: str | None = None,
+        from_timestamp: FromTimestamp = None,
+        to_timestamp: ToTimestamp = None,
+        model: Annotated[str | None, Field(description="Limit to one model name.")] = None,
     ) -> dict:
-        """Aggregate LLM cost and token usage for a time range, grouped by model.
+        """Total LLM cost and tokens for a window, and the same per model.
 
-        Paginates through all generation events and returns totals per model:
-        prompt_tokens, completion_tokens, total_cost, call_count.
+        One Langfuse Metrics API query over every generation in the window: no paging,
+        so no row cap. Window: the defaults are the last 7 days.
 
-        Useful for answering "how much did last week cost by model?"
+        input_tokens counts every input token, cache reads and cache writes included
+        (Langfuse's inputTokens measure). Metrics has no separate cache measure; for a
+        breakdown, sum usageDetails from list_generations over a small window.
 
-        Args:
-            project_id: Filter by project ID.
-            from_timestamp: Start of time range (ISO 8601, e.g. '2026-05-01T00:00:00Z').
-            to_timestamp: End of time range (ISO 8601).
-            model: Limit aggregation to a specific model.
+        Returns ``{"by_model": {<model>: {"call_count", "input_tokens", "output_tokens",
+        "total_tokens", "total_cost"}}, "totals": {...}, "window"}``.
         """
-        client = get_client()
         try:
-            params: dict = {"limit": 100, "page": 1}
-            pid = project_id or (client._default_project_id or None)
-            if pid:
-                params["projectId"] = pid
-            if from_timestamp:
-                params["fromTimestamp"] = from_timestamp
-            if to_timestamp:
-                params["toTimestamp"] = to_timestamp
+            client = get_client()
+            window = resolve_window(from_timestamp, to_timestamp, COST_WINDOW)
+            filters = [_GENERATION]
             if model:
-                params["model"] = model
-
+                filters.append(
+                    {
+                        "type": "string",
+                        "column": "providedModelName",
+                        "operator": "=",
+                        "value": model,
+                    }
+                )
             t0 = time.perf_counter()
-            totals: dict[str, dict] = defaultdict(
-                lambda: {
-                    "prompt_tokens": 0,
-                    "completion_tokens": 0,
-                    "total_cost": 0.0,
-                    "call_count": 0,
+            rows = await client.metrics(
+                {
+                    "view": "observations",
+                    "metrics": [
+                        {"measure": "count", "aggregation": "count"},
+                        {"measure": "inputTokens", "aggregation": "sum"},
+                        {"measure": "outputTokens", "aggregation": "sum"},
+                        {"measure": "totalTokens", "aggregation": "sum"},
+                        {"measure": "totalCost", "aggregation": "sum"},
+                    ],
+                    "dimensions": [{"field": "providedModelName"}],
+                    "filters": filters,
+                    "fromTimestamp": window.as_dict()["from"],
+                    "toTimestamp": window.as_dict()["to"],
+                    "orderBy": [{"field": "sum_totalCost", "direction": "desc"}],
+                    "config": {"row_limit": 1000},
                 }
             )
-            total_items = 0
-            pages_fetched = 0
-
-            # /api/public/generations removed in Langfuse v3 — use Observations API (LFUSE-1)
-            params["type"] = "GENERATION"
-            while pages_fetched < _MAX_COST_PAGES:
-                resp = await client.get("/api/public/observations", params=params)
-                data = resp.json()
-                generations = data.get("data", [])
-                meta = data.get("meta", {})
-                total_items = meta.get("totalItems", total_items)
-
-                for g in generations:
-                    m = g.get("model") or "unknown"
-                    usage = g.get("usage") or {}
-                    totals[m]["prompt_tokens"] += (
-                        usage.get("input") or usage.get("promptTokens") or 0
-                    )
-                    totals[m]["completion_tokens"] += (
-                        usage.get("output") or usage.get("completionTokens") or 0
-                    )
-                    totals[m]["total_cost"] += (
-                        g.get("calculatedTotalCost") or g.get("totalCost") or 0.0
-                    )
-                    totals[m]["call_count"] += 1
-
-                pages_fetched += 1
-                total_pages = meta.get("totalPages", 1)
-                if params["page"] >= total_pages or not generations:
-                    break
-                params["page"] += 1
-
+            by_model: dict[str, dict] = {}
+            for r in rows:
+                by_model[str(r.get("providedModelName") or "unknown")] = {
+                    "call_count": int(r.get("count_count") or 0),
+                    "input_tokens": int(r.get("sum_inputTokens") or 0),
+                    "output_tokens": int(r.get("sum_outputTokens") or 0),
+                    "total_tokens": int(r.get("sum_totalTokens") or 0),
+                    "total_cost": round(float(r.get("sum_totalCost") or 0), 6),
+                }
+            totals = {
+                key: sum(m[key] for m in by_model.values())
+                for key in ("call_count", "input_tokens", "output_tokens", "total_tokens")
+            }
+            totals["total_cost"] = round(sum(m["total_cost"] for m in by_model.values()), 6)
             duration = time.perf_counter() - t0
-            summary = dict(totals)
-            grand_cost = sum(v["total_cost"] for v in summary.values())
-            grand_calls = sum(v["call_count"] for v in summary.values())
-
             log.info(
                 "get_cost_summary",
-                models=len(summary),
-                total_calls=grand_calls,
-                grand_cost=round(grand_cost, 6),
-                pages_fetched=pages_fetched,
+                models=len(by_model),
+                total_calls=totals["call_count"],
+                grand_cost=totals["total_cost"],
                 duration_s=round(duration, 3),
             )
             await emit_metric(
                 "langfuse_tool",
                 {"tool": "get_cost_summary"},
-                {"duration_s": duration, "total_calls": grand_calls, "grand_cost": grand_cost},
-            )
-            return {
-                "by_model": summary,
-                "totals": {
-                    "total_calls": grand_calls,
-                    "grand_cost": round(grand_cost, 6),
-                    "total_items": total_items,
-                    "pages_fetched": pages_fetched,
+                {
+                    "duration_s": duration,
+                    "total_calls": totals["call_count"],
+                    "grand_cost": totals["total_cost"],
                 },
-            }
+            )
+            return {"by_model": by_model, "totals": totals, "window": window.as_dict()}
         except (LangfuseError, LangfuseConfigError) as e:
-            return _tool_error("get_cost_summary", e)
+            return tool_error("get_cost_summary", e)
