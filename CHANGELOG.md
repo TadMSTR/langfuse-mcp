@@ -85,12 +85,47 @@ Scores API v3). The v1 reads 0.1.x used return 404 once a v4 server is cut over 
   error envelope like any upstream error.
 - `list_generations` / `get_cost_summary` 0.1.2 described their path as "v2 Observations API"
   while calling the v1 `/api/public/observations`.
+- **Paging with a cursor against a defaulted window** read the next page against a window
+  recomputed from "now", so rows near the old start could be skipped or repeated. A call
+  with a `cursor` now needs the previous response's `window.from` / `window.to` as
+  `from_timestamp` / `to_timestamp`, and is refused without them.
+- `list_traces` discarded the rows it had read when the cost lookup failed; it now returns
+  them with `costs_error` set and null costs.
+- `get_trace` held every page uncut before cutting input/output. It now reads pages of 100
+  and cuts each one as it arrives, and a single Langfuse reply larger than
+  `LANGFUSE_MCP_MAX_REPLY_BYTES` (default 32 MiB) fails the call instead of filling memory.
+- Trace, observation, session and user ids are strings the trace's producer chose; ids with
+  `@`, `/`, `+` or a space are accepted again (1-256 characters, no control or invisible
+  characters), as 0.1.x accepted them.
+- `get_cost_summary` overwrote one model group with another when both had no model name, so
+  totals were understated; groups are now summed under `(no model)`. Its 1,000-model cap is
+  reported as `truncated`.
+- `get_observation` reports `truncated` when more matches exist upstream, and says the page
+  cap was reached rather than "not found" when it stopped before finding the id.
+- An `expand_metadata` comma error quoted every offending key in full; it now quotes one,
+  cut, and counts the rest.
+- HTTP mode refuses a non-ASCII or unprintable `LANGFUSE_MCP_API_TOKEN` at launch: no
+  request header could match it, so every call would get 401.
+- `OTEL_EXPORTER_OTLP_ENDPOINT` set up a tracer nothing used; each tool call now records a
+  span. The `observability` extra installed `influxdb-client` while the code imports
+  `influxdb_client_3`; it now installs `influxdb3-python`. A configured sink that can't load
+  is logged once instead of failing silently.
 
 ### Changed
 
 - `release.yml` follows loki-mcp 0.3.0's: build job with a tag/version check, GitHub release,
   image publish with no Actions cache in the `packages: write` job, digest in the notes.
 - `ecosystem.config.js` is now a generic PM2 example of HTTP mode, with no host paths.
+- **Upstream error text is no longer relayed.** A Langfuse error reaches the caller as its
+  status and reason phrase (`Langfuse error 404: Not Found`); Langfuse's own error text goes
+  to the log, cut at 500 characters.
+- `get_trace` cuts each metadata value at `LANGFUSE_MCP_MAX_IO_CHARS` (cut keys are listed in
+  `metadata_truncated_keys`). SECURITY.md now treats `get_observation`, `get_trace` and
+  `get_session` as one grant class, and says scan hits are resolved by a person in the
+  Langfuse UI, not by an agent through these tools.
+- CI installs `pip-audit` from a hash-locked file and audits the build tools as well;
+  `pydantic` floor raised to 2.4 (CVE-2024-3772). The release workflow's fallback creates a
+  draft, and its image smoke test fails on a non-2xx `/health`.
 
 ## [0.1.2] — 2026-06-06
 

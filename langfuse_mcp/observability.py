@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import time
 from typing import Any
 
 import structlog
@@ -91,8 +92,35 @@ def get_tracer():
         trace.set_tracer_provider(provider)
         _tracer = trace.get_tracer("langfuse-mcp")
     except Exception:
-        structlog.get_logger().warning("otel_init_failed", exc_info=True)
+        _warn_once("otel")
     return _tracer
+
+
+def _emit_span(measurement: str, tags: dict[str, str], fields: dict[str, Any]) -> None:
+    """One span per tool call, back-dated by the call's duration_s."""
+    tracer = get_tracer()
+    if tracer is None:
+        return
+    try:
+        end_ns = time.time_ns()
+        start_ns = end_ns - int(float(fields.get("duration_s", 0)) * 1e9)
+        name = f"{measurement}.{tags.get('tool', 'unknown')}"
+        span = tracer.start_span(name, start_time=start_ns)
+        for k, v in {**tags, **fields}.items():
+            span.set_attribute(k, v)
+        span.end(end_time=end_ns)
+    except Exception:
+        _warn_once("otel_span")
+
+
+# A sink that is configured but can't load is reported once, not on every tool call.
+_warned: set[str] = set()
+
+
+def _warn_once(sink: str) -> None:
+    if sink not in _warned:
+        _warned.add(sink)
+        structlog.get_logger().warning(f"{sink}_init_failed", exc_info=True)
 
 
 _influx_client = None
@@ -114,7 +142,7 @@ def _get_influx():
             database=os.environ.get("INFLUXDB_BUCKET", "langfuse-mcp"),
         )
     except Exception:
-        pass
+        _warn_once("influxdb")
     return _influx_client
 
 
@@ -133,7 +161,7 @@ async def _get_nats():
 
         _nats_client = await nats.connect(url)
     except Exception:
-        pass
+        _warn_once("nats")
     return _nats_client
 
 
@@ -142,6 +170,7 @@ async def emit_metric(
     tags: dict[str, str],
     fields: dict[str, Any],
 ) -> None:
+    _emit_span(measurement, tags, fields)
     influx = _get_influx()
     if influx:
         try:

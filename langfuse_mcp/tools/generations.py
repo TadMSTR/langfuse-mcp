@@ -18,6 +18,7 @@ from ._common import (
     ToTimestamp,
     cast_prices,
     check_filters,
+    check_resume,
     page_meta,
     tool_error,
 )
@@ -26,6 +27,9 @@ log = structlog.get_logger(__name__)
 
 LIST_WINDOW = timedelta(hours=24)
 COST_WINDOW = timedelta(days=7)
+# Model groups per get_cost_summary query, and the key for generations with no model name.
+COST_MODEL_ROWS = 1000
+NO_MODEL = "(no model)"
 
 _GENERATION = {"type": "string", "column": "type", "operator": "=", "value": "GENERATION"}
 
@@ -51,9 +55,13 @@ def register(mcp) -> None:
         totalCost, prices (numbers, or null when the model has no price), latency and
         timeToFirstToken. No input/output: use get_observation for that.
 
-        Returns ``{"data", "count", "window", "truncated", "cursor"?}``.
+        Returns ``{"data", "count", "window", "truncated", "cursor"?}``. When truncated,
+        pass cursor back with window.from and window.to as from_timestamp and
+        to_timestamp to read the next page: a cursor is only valid for its window.
         """
         if err := check_filters((("model", model),), cursor):
+            return {"error": err}
+        if err := check_resume(cursor, from_timestamp, to_timestamp):
             return {"error": err}
         try:
             client = get_client()
@@ -92,15 +100,18 @@ def register(mcp) -> None:
     ) -> dict:
         """Total LLM cost and tokens for a window, and the same per model.
 
-        One Langfuse Metrics API query over every generation in the window: no paging,
-        so no row cap. Window: the defaults are the last 7 days.
+        One Langfuse Metrics API query over every generation in the window, grouped by
+        model and capped at 1000 model groups, most expensive first; truncated: true
+        means the cap was reached and the cheapest groups (and their share of the
+        totals) may be missing. Generations with no model name are grouped as
+        "(no model)". Window: the defaults are the last 7 days.
 
         input_tokens counts every input token, cache reads and cache writes included
         (Langfuse's inputTokens measure). Metrics has no separate cache measure; for a
         breakdown, sum usageDetails from list_generations over a small window.
 
         Returns ``{"by_model": {<model>: {"call_count", "input_tokens", "output_tokens",
-        "total_tokens", "total_cost"}}, "totals": {...}, "window"}``.
+        "total_tokens", "total_cost"}}, "totals": {...}, "window", "truncated"}``.
         """
         if err := check_filters((("model", model),)):
             return {"error": err}
@@ -133,18 +144,29 @@ def register(mcp) -> None:
                     "fromTimestamp": window.as_dict()["from"],
                     "toTimestamp": window.as_dict()["to"],
                     "orderBy": [{"field": "sum_totalCost", "direction": "desc"}],
-                    "config": {"row_limit": 1000},
+                    "config": {"row_limit": COST_MODEL_ROWS},
                 }
             )
             by_model: dict[str, dict] = {}
             for r in rows:
-                by_model[str(r.get("providedModelName") or "unknown")] = {
-                    "call_count": int(r.get("count_count") or 0),
-                    "input_tokens": int(r.get("sum_inputTokens") or 0),
-                    "output_tokens": int(r.get("sum_outputTokens") or 0),
-                    "total_tokens": int(r.get("sum_totalTokens") or 0),
-                    "total_cost": round(float(r.get("sum_totalCost") or 0), 6),
-                }
+                # An unset and an empty model name are one group. Groups that land on the
+                # same key are summed, never overwritten, so the totals stay whole.
+                key = str(r.get("providedModelName") or NO_MODEL)
+                m = by_model.setdefault(
+                    key,
+                    {
+                        "call_count": 0,
+                        "input_tokens": 0,
+                        "output_tokens": 0,
+                        "total_tokens": 0,
+                        "total_cost": 0.0,
+                    },
+                )
+                m["call_count"] += int(r.get("count_count") or 0)
+                m["input_tokens"] += int(r.get("sum_inputTokens") or 0)
+                m["output_tokens"] += int(r.get("sum_outputTokens") or 0)
+                m["total_tokens"] += int(r.get("sum_totalTokens") or 0)
+                m["total_cost"] = round(m["total_cost"] + float(r.get("sum_totalCost") or 0), 6)
             totals = {
                 key: sum(m[key] for m in by_model.values())
                 for key in ("call_count", "input_tokens", "output_tokens", "total_tokens")
@@ -167,6 +189,13 @@ def register(mcp) -> None:
                     "grand_cost": totals["total_cost"],
                 },
             )
-            return {"by_model": by_model, "totals": totals, "window": window.as_dict()}
+            # The Metrics query returns at most COST_MODEL_ROWS model groups, cheapest
+            # last: a full reply may have dropped some, and the totals with them.
+            return {
+                "by_model": by_model,
+                "totals": totals,
+                "window": window.as_dict(),
+                "truncated": len(rows) >= COST_MODEL_ROWS,
+            }
         except (LangfuseError, LangfuseConfigError) as e:
             return tool_error("get_cost_summary", e)

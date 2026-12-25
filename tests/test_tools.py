@@ -98,14 +98,14 @@ async def test_list_traces_empty_skips_metrics_and_states_default_window(mock_en
 async def test_list_traces_resumes_from_cursor(mock_env):
     with respx.mock(base_url=BASE_URL) as mock:
         o = mock.get(OBS_PATH).mock(return_value=ok(page([])))
-        await call("list_traces", cursor="abc")
+        await call("list_traces", cursor="abc", **WIN)
     assert query(o.calls[0].request)["cursor"] == "abc"
 
 
 async def test_list_traces_bad_ids_refused_without_a_request(mock_env):
     with respx.mock(base_url=BASE_URL, assert_all_called=False) as mock:
         route = mock.get(OBS_PATH)
-        assert "Invalid session_id" in (await call("list_traces", session_id="a b"))["error"]
+        assert "Invalid session_id" in (await call("list_traces", session_id="a\tb"))["error"]
         assert "Invalid user_id" in (await call("list_traces", user_id="x\n"))["error"]
     assert not route.called
 
@@ -135,7 +135,7 @@ async def test_get_trace_builds_the_tree_and_cuts_io(mock_env, monkeypatch):
         out = await call("get_trace", trace_id="t1", **WIN)
     q = query(o.calls[0].request)
     assert q["traceId"] == "t1" and "io" in q["fields"] and "metadata" in q["fields"]
-    assert q["limit"] == "1000"
+    assert q["limit"] == "100"
     assert out["trace_name"] == "Turn 1" and out["tags"] == ["cc"]
     assert out["observation_count"] == 5
     assert out["total_cost"] == pytest.approx(0.3)
@@ -152,7 +152,7 @@ async def test_get_trace_not_in_window(mock_env):
     with respx.mock(base_url=BASE_URL) as mock:
         mock.get(OBS_PATH).mock(return_value=ok(page([])))
         out = await call("get_trace", trace_id="t1")
-    assert "no observations for trace t1" in out["error"]
+    assert "no observations for trace 't1'" in out["error"]
     assert out["window"]["defaulted"] is True
 
 
@@ -172,14 +172,15 @@ async def test_get_trace_truncated_at_page_cap(mock_env, monkeypatch):
 
 
 async def test_get_trace_bad_id(mock_env):
-    assert "Invalid trace_id" in (await call("get_trace", trace_id="../x"))["error"]
+    assert "Invalid trace_id" in (await call("get_trace", trace_id="x\x00"))["error"]
+    assert "Invalid trace_id" in (await call("get_trace", trace_id=""))["error"]
 
 
 async def test_get_trace_upstream_error_is_an_envelope(mock_env):
     with respx.mock(base_url=BASE_URL) as mock:
         mock.get(OBS_PATH).mock(return_value=httpx.Response(500, json={"error": "boom"}))
         out = await call("get_trace", trace_id="t1")
-    assert out == {"error": "Langfuse error 500: boom"}
+    assert out == {"error": "Langfuse error 500: Internal Server Error"}
 
 
 # ── get_observation ───────────────────────────────────────────────────────────
@@ -230,13 +231,13 @@ async def test_get_observation_not_found(mock_env):
     with respx.mock(base_url=BASE_URL) as mock:
         mock.get(OBS_PATH).mock(return_value=ok(page([])))
         out = await call("get_observation", observation_id="o1")
-    assert "no observation o1" in out["error"] and "window" in out
+    assert "no observation 'o1'" in out["error"] and "window" in out
 
 
 @pytest.mark.parametrize(
     ("args", "msg"),
     [
-        ({"observation_id": "o 1"}, "Invalid observation_id"),
+        ({"observation_id": "o\u202e1"}, "Invalid observation_id"),
         ({"observation_id": "o1", "trace_id": "t\n"}, "Invalid trace_id"),
         ({"observation_id": "o1", "expand_metadata": ["a,b"]}, "comma"),
     ],
@@ -276,7 +277,7 @@ async def test_list_generations_no_model_no_filter(mock_env):
 async def test_list_generations_error_envelope(mock_env):
     with respx.mock(base_url=BASE_URL) as mock:
         mock.get(OBS_PATH).mock(return_value=httpx.Response(404, json={"message": "gone"}))
-        assert (await call("list_generations"))["error"] == "Langfuse error 404: gone"
+        assert (await call("list_generations"))["error"] == "Langfuse error 404: Not Found"
 
 
 async def test_cost_summary_is_one_metrics_query(mock_env):
@@ -313,7 +314,8 @@ async def test_cost_summary_is_one_metrics_query(mock_env):
         "total_tokens": 1010,
         "total_cost": 0.123457,
     }
-    assert out["by_model"]["unknown"]["call_count"] == 2
+    assert out["by_model"]["(no model)"]["call_count"] == 2
+    assert out["truncated"] is False
     assert out["totals"] == {
         "call_count": 5,
         "input_tokens": 1000,
@@ -409,17 +411,18 @@ async def test_list_scores_v3(mock_env):
 
 
 async def test_list_scores_empty_has_no_cursor_key(mock_env):
-    """Scores v3 omits meta.cursor entirely on an empty result (forge, 4.82.0)."""
+    """Scores v3 omits meta.cursor entirely on an empty result (measured on Langfuse 4.82.0)."""
     with respx.mock(base_url=BASE_URL) as mock:
         s = mock.get(SCORES_PATH).mock(return_value=ok({"data": [], "meta": {"limit": 20}}))
         out = await call("list_scores")
     q = query(s.calls[0].request)
     assert "name" not in q and "traceId" not in q
-    assert out == {**out, "data": [], "count": 0, "truncated": False}
+    assert out["data"] == [] and out["count"] == 0 and out["truncated"] is False
+    assert "cursor" not in out
 
 
 async def test_list_scores_bad_trace_and_error(mock_env):
-    assert "Invalid trace_id" in (await call("list_scores", trace_id="a b"))["error"]
+    assert "Invalid trace_id" in (await call("list_scores", trace_id="a\nb"))["error"]
     with respx.mock(base_url=BASE_URL) as mock:
         mock.get(SCORES_PATH).mock(return_value=httpx.Response(400, json={"error": "bad"}))
         assert "400" in (await call("list_scores"))["error"]

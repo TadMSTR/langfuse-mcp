@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -76,6 +77,11 @@ def max_io_chars() -> int:
 def max_observation_chars() -> int:
     """Longest input/output returned by get_observation."""
     return _env_int("LANGFUSE_MCP_MAX_OBSERVATION_CHARS", 100_000, minimum=0)
+
+
+def max_reply_bytes() -> int:
+    """Largest single Langfuse reply read before the call fails (memory bound)."""
+    return _env_int("LANGFUSE_MCP_MAX_REPLY_BYTES", 32 * 1024 * 1024, minimum=65_536)
 
 
 # ── time windows ──────────────────────────────────────────────────────────────
@@ -196,24 +202,45 @@ class LangfuseClient:
         await self._http.aclose()
 
     async def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        """GET one of ALLOWED_PATHS and return the decoded JSON body."""
+        """GET one of ALLOWED_PATHS and return the decoded JSON body.
+
+        The body is read in chunks and refused past LANGFUSE_MCP_MAX_REPLY_BYTES, so one
+        page of large inputs/outputs can't exhaust a memory-limited container.
+        """
         if path not in ALLOWED_PATHS:
             raise LangfuseConfigError(f"refusing to call {path}: not a v4 read path")
-        resp = await self._http.get(path, params=params)
-        _raise_for_status(resp)
+        cap = max_reply_bytes()
+        async with self._http.stream("GET", path, params=params) as resp:
+            body = bytearray()
+            async for chunk in resp.aiter_bytes():
+                body += chunk
+                if len(body) > cap:
+                    raise LangfuseError(
+                        502,
+                        f"reply from {path} is larger than LANGFUSE_MCP_MAX_REPLY_BYTES ({cap}); "
+                        "narrow the window or lower the page size",
+                    )
+        _raise_for_status(resp, bytes(body))
         try:
-            return resp.json()
+            return json.loads(body)
         except ValueError:
             raise LangfuseError(502, f"non-JSON reply from {path}") from None
 
     async def paged(
-        self, path: str, params: dict[str, Any], *, limit: int, cursor: str | None = None
+        self,
+        path: str,
+        params: dict[str, Any],
+        *,
+        limit: int,
+        cursor: str | None = None,
+        transform: Callable[[dict], dict] | None = None,
     ) -> Page:
         """Follow meta.cursor until `limit` rows are held, the cursor ends, or the page cap.
 
         A cursor that comes back a second time raises rather than looping forever. Stopping
         early leaves Page.cursor set, which the tools report as truncated: true plus the
-        cursor to resume from.
+        cursor to resume from. `transform` is applied to each row as its page arrives, so a
+        tool that cuts input/output never holds more than one page uncut.
         """
         page = Page()
         seen: set[str] = set()
@@ -226,7 +253,7 @@ class LangfuseClient:
                 q["cursor"] = cursor
             rows, cursor = _rows_and_cursor(path, await self.get(path, q))
             page.pages += 1
-            page.rows.extend(rows)
+            page.rows.extend(map(transform, rows) if transform else rows)
             if cursor is None:
                 return page
             if cursor in seen:
@@ -244,6 +271,8 @@ class LangfuseClient:
         limit: int,
         cursor: str | None = None,
         filters: list[dict] | None = None,
+        page_size: int = OBSERVATIONS_MAX_LIMIT,
+        transform: Callable[[dict], dict] | None = None,
         **fixed: Any,
     ) -> Page:
         """Observations API v2 rows in `window`, newest first. `fixed` are its plain
@@ -252,12 +281,14 @@ class LangfuseClient:
             "fromStartTime": iso(window.start),
             "toStartTime": iso(window.end),
             "fields": fields,
-            "limit": min(limit, OBSERVATIONS_MAX_LIMIT),
+            "limit": min(limit, page_size, OBSERVATIONS_MAX_LIMIT),
         }
         params.update({k: v for k, v in fixed.items() if v is not None})
         if filters:
             params["filter"] = json.dumps(filters)
-        return await self.paged(OBSERVATIONS_PATH, params, limit=limit, cursor=cursor)
+        return await self.paged(
+            OBSERVATIONS_PATH, params, limit=limit, cursor=cursor, transform=transform
+        )
 
     async def metrics(self, query: dict[str, Any]) -> list[dict]:
         """One Metrics API v2 query; returns its data rows."""
@@ -267,16 +298,28 @@ class LangfuseClient:
         return [r for r in body["data"] if isinstance(r, dict)]
 
 
-def _raise_for_status(resp: httpx.Response) -> None:
-    """Raise LangfuseError for anything but 2xx, preserving the JSON error message."""
+def _raise_for_status(resp: httpx.Response, body: bytes) -> None:
+    """Raise LangfuseError for anything but 2xx.
+
+    The caller gets the status and its reason phrase only. Langfuse's own error text (or a
+    proxy page, or a database error) can carry internal detail, so up to 500 characters
+    of it go to the log, not into the tool's reply.
+    """
     if resp.is_success:
         return
+    text = body.decode("utf-8", "replace")
     try:
-        body = resp.json()
-        msg = body.get("error") or body.get("message") or resp.text
+        parsed = json.loads(text)
+        detail = parsed.get("error") or parsed.get("message") or text
     except Exception:
-        msg = resp.text or resp.reason_phrase
-    raise LangfuseError(resp.status_code, str(msg)[:500])
+        detail = text
+    log.warning(
+        "langfuse_http_error",
+        status=resp.status_code,
+        path=resp.request.url.path,
+        detail=str(detail)[:500],
+    )
+    raise LangfuseError(resp.status_code, resp.reason_phrase or "error")
 
 
 # Module-level singleton

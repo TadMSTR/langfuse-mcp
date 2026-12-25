@@ -11,7 +11,7 @@ import respx
 from langfuse_mcp.tools import _common
 
 from .conftest import BASE_URL, METRICS_PATH, OBS_PATH, SCORES_PATH, metrics_query, obs, page, query
-from .test_tools import call
+from .test_tools import WIN, call
 
 # Every tool argument that carries caller text upstream, other than the ids check_id covers.
 TEXT_ARGS = [
@@ -93,7 +93,7 @@ async def test_good_cursor_reaches_upstream(mock_env, tool, extra):
     with respx.mock(base_url=BASE_URL, assert_all_called=False) as mock:
         o = mock.get(OBS_PATH).mock(return_value=httpx.Response(200, json=page([])))
         s = mock.get(SCORES_PATH).mock(return_value=httpx.Response(200, json=page([])))
-        out = await call(tool, cursor=cursor, **extra)
+        out = await call(tool, cursor=cursor, **WIN, **extra)
     assert "error" not in out
     (route,) = [r for r in (o, s) if r.called]
     assert query(route.calls[0].request)["cursor"] == cursor
@@ -141,8 +141,9 @@ async def test_get_observation_expand_keys_at_cap_pass(mock_env):
 @pytest.mark.parametrize(
     ("tool", "args"),
     [
-        ("get_trace", {"trace_id": "x" * 5000 + " "}),
-        ("list_traces", {"user_id": "u" * 5000 + "\n"}),
+        # ids up to the length cap, refused for a control character: quoted cut
+        ("get_trace", {"trace_id": "x" * 250 + "\n"}),
+        ("list_traces", {"user_id": "u" * 250 + "\n"}),
         ("list_traces", {"from_timestamp": "n" * 5000}),
         ("get_observation", {"observation_id": "o1", "to_timestamp": "z" * 5000}),
     ],
@@ -151,6 +152,7 @@ async def test_refused_values_are_echoed_cut(mock_env, tool, args):
     out = await call(tool, **args)
     assert "error" in out and len(out["error"]) < 300
     assert "5000 characters" in out["error"] or "..." in out["error"]
+    assert "x" * 65 not in out["error"] and "u" * 65 not in out["error"]
 
 
 def test_echo_short_value_is_whole():

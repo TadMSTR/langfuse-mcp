@@ -66,14 +66,17 @@ def test_get_client_is_a_singleton(mock_env):
 
 
 @pytest.mark.parametrize(
-    ("status", "body", "text"),
+    ("status", "body", "text", "reason"),
     [
-        (404, {"error": "not found"}, "not found"),
-        (400, {"message": "Invalid metric"}, "Invalid metric"),
-        (500, None, "boom"),
+        (404, {"error": "not found here"}, "not found here", "Not Found"),
+        (400, {"message": "Invalid metric"}, "Invalid metric", "Bad Request"),
+        (500, None, "boom: clickhouse at 10.0.0.5", "Internal Server Error"),
     ],
 )
-async def test_http_errors_raise_with_message(mock_env, status, body, text):
+async def test_http_errors_raise_status_not_upstream_text(
+    mock_env, capsys, status, body, text, reason
+):
+    """The caller gets the status and reason phrase; Langfuse's own text goes to the log."""
     with respx.mock(base_url=BASE_URL) as mock:
         resp = httpx.Response(status, json=body) if body else httpx.Response(status, text=text)
         mock.get(OBS_PATH).mock(return_value=resp)
@@ -81,7 +84,9 @@ async def test_http_errors_raise_with_message(mock_env, status, body, text):
         with pytest.raises(LangfuseError) as exc:
             await client.get(OBS_PATH)
         assert exc.value.status_code == status
-        assert text in str(exc.value)
+        assert str(exc.value) == f"Langfuse error {status}: {reason}"
+        assert text not in str(exc.value)
+        assert text in capsys.readouterr().out  # logged for the operator
         await client.close()
 
 

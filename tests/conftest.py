@@ -49,6 +49,19 @@ def obs(oid: str, trace: str = "t1", parent: str | None = None, **kw) -> dict:
 
 
 @pytest.fixture(autouse=True)
+def no_telemetry_sinks(monkeypatch):
+    """A runner that exports these would otherwise send test events to a real sink."""
+    for var in (
+        "NATS_URL",
+        "INFLUXDB_URL",
+        "INFLUXDB_TOKEN",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "LANGFUSE_MCP_MAX_REPLY_BYTES",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def reset_client_singleton():
     client_module._client = None
     yield

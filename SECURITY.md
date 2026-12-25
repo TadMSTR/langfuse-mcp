@@ -30,19 +30,26 @@ Include as much detail as possible: the affected component, steps to reproduce, 
   (operator-controlled trust boundaries, not input attack surfaces)
 - Theoretical weaknesses without a realistic attack path against the MCP tool surface
 
-## get_observation returns content in full (v0.2.0)
+## Trace content: get_observation, get_trace and get_session are one grant (v0.2.0)
 
-`get_observation` returns one observation's input, output and metadata in full, cut only at
-`LANGFUSE_MCP_MAX_OBSERVATION_CHARS` (default 100,000 characters). That is its purpose: it
-resolves an observation id a secret scan reported without a person opening the Langfuse UI.
-If a credential was written into a trace, the response contains it. This is documented
-behaviour, not a vulnerability. Access to it is controlled by the MCP client's tool
-allowlist: grant it only to callers that may read trace content.
+`get_observation` returns one observation's input and output cut at
+`LANGFUSE_MCP_MAX_OBSERVATION_CHARS` (default 100,000 characters), and its metadata not cut
+at all by this server. If a credential was written into a trace, the response contains it.
+This is documented behaviour, not a vulnerability. Access to it is controlled by the MCP
+client's tool allowlist: grant it only to callers that may read trace content.
 
-`get_trace` and `get_session` return input/output too, cut at `LANGFUSE_MCP_MAX_IO_CHARS`
-(default 2,000) per observation, so a secret near the start of a payload appears there as
-well. `list_traces`, `list_generations`, `get_cost_summary`, `list_sessions` and
-`list_scores` return no input or output.
+`get_trace` and `get_session` return the same content in part: input/output cut at
+`LANGFUSE_MCP_MAX_IO_CHARS` (default 2,000) per observation, and, for `get_trace`, each
+metadata value cut at the same limit. The kept part is the start of each value, which is
+where a secret usually sits. So treat all three tools as one grant class: denying
+`get_observation` while granting `get_trace` does not keep secret-bearing content from a
+caller. `list_traces`, `list_generations`, `get_cost_summary`, `list_sessions` and
+`list_scores` return no input, output or metadata values from observations.
+
+**Not for resolving secret-scan hits by an agent.** An agent's own session is usually traced
+and transcribed too, so an agent that reads a leaked credential through these tools copies it
+into a new trace and a new transcript, which then need cleaning up as well. Resolve a hit
+as a person, in the Langfuse UI.
 
 ## HTTP mode (v0.2.0)
 

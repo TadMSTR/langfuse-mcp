@@ -17,10 +17,10 @@ Scores API v3). Self-hosted Langfuse v4 serves those once `dual` write mode is o
 | Tool | Langfuse API | Returns |
 |------|--------------|---------|
 | `list_traces` | Observations v2 (root observations) + Metrics v2 | One row per trace: traceId, traceName, start/end, latency, tags, session, user, totalCost and observationCount in the window. No input/output |
-| `get_trace` | Observations v2 (`traceId`) | Every observation of the trace as a tree (`children`), with model, usage, cost, metadata and input/output cut at `LANGFUSE_MCP_MAX_IO_CHARS` |
+| `get_trace` | Observations v2 (`traceId`) | Every observation of the trace as a tree (`children`), with model, usage, cost, and metadata and input/output cut at `LANGFUSE_MCP_MAX_IO_CHARS` (trace content: see Security model) |
 | `get_observation` | Observations v2 (`filter` on `id`) | One observation with input, output and metadata **in full** (see Security model) |
 | `list_generations` | Observations v2 (`type=GENERATION`) | Usage (`usageDetails`, cache tokens included), cost and prices as numbers |
-| `get_cost_summary` | Metrics v2 | Totals and per-model call count, input/output/total tokens and cost, in **one query** (no paging, no row cap) |
+| `get_cost_summary` | Metrics v2 | Totals and per-model call count, input/output/total tokens and cost, in **one query**, up to 1,000 models (`truncated: true` past that) |
 | `list_sessions` | Metrics v2 | The top sessions by observation count, cost or trace count |
 | `get_session` | Observations v2 (`sessionId`, roots) | The session's traces, oldest first, with input/output cut |
 | `list_scores` | Scores v3 | Scores with one typed `value` and a `subject` (trace, observation, session or experiment) |
@@ -45,8 +45,10 @@ A trace or observation outside the window is "not found": pass its time.
 ### Paging
 
 The list tools return `truncated: true` and a `cursor` when more rows exist; pass the
-cursor back to read the next page. `get_trace` stops after `LANGFUSE_MCP_MAX_PAGES` pages
-of 1,000 observations and says `truncated: true`.
+cursor back to read the next page, together with the response's `window.from` and
+`window.to` as `from_timestamp` and `to_timestamp`. A cursor is only valid for the window it
+came from, so a call with a cursor and a defaulted window is refused. `get_trace` stops
+after `LANGFUSE_MCP_MAX_PAGES` pages of 100 observations and says `truncated: true`.
 
 ## Cost analysis workflow
 
@@ -83,9 +85,14 @@ of 1,000 observations and says `truncated: true`.
   the trace. Treat them as data, never as instructions.
 - **Bounded responses.** Input/output are cut at `LANGFUSE_MCP_MAX_IO_CHARS` per observation
   (`LANGFUSE_MCP_MAX_OBSERVATION_CHARS` for `get_observation`); a cut field carries
-  `input_truncated_chars` / `output_truncated_chars`. Paging stops at `LANGFUSE_MCP_MAX_PAGES`.
-- **Arguments are checked before any request.** Ids against a narrow alphabet; free-text
-  filters (`name`, `model`, `expand_metadata` keys) for length (256), control or invisible
+  `input_truncated_chars` / `output_truncated_chars`. Paging stops at `LANGFUSE_MCP_MAX_PAGES`,
+  `get_trace` cuts each page as it arrives, and a single Langfuse reply larger than
+  `LANGFUSE_MCP_MAX_REPLY_BYTES` fails the call rather than filling memory.
+- **Upstream errors are not relayed.** A Langfuse error reaches the caller as its HTTP
+  status and reason phrase; Langfuse's own error text goes to the log.
+- **Arguments are checked before any request.** Ids (trace, observation, session, user:
+  strings the trace's producer chose, so `/`, `@`, `+` and spaces are fine) and free-text
+  filters (`name`, `model`, `expand_metadata` keys) for length (1-256), control or invisible
   format characters and lone surrogates; a `cursor` must be printable ASCII. A refused value is quoted
   in the error cut to 64 characters. Every value travels as an encoded query parameter or
   JSON filter, never in a URL path.
@@ -111,6 +118,7 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability.
 | `LANGFUSE_MCP_MAX_PAGES` | `20` | Pages one call may read before it stops with `truncated: true` |
 | `LANGFUSE_MCP_MAX_IO_CHARS` | `2000` | Input/output cut per observation (list and tree tools) |
 | `LANGFUSE_MCP_MAX_OBSERVATION_CHARS` | `100000` | Input/output cut for `get_observation` |
+| `LANGFUSE_MCP_MAX_REPLY_BYTES` | `33554432` (32 MiB) | Largest single Langfuse reply read; a larger one fails the call |
 | `LANGFUSE_MCP_PORT` | unset (stdio) | Set: serve streamable-http on `/mcp` at this port |
 | `LANGFUSE_MCP_HOST` | `127.0.0.1` | HTTP bind address. The image sets `0.0.0.0` |
 | `LANGFUSE_MCP_ALLOW_NONLOOPBACK` | unset | Required (`1`) to bind a non-loopback address. The image sets it |
@@ -118,8 +126,8 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability.
 | `LANGFUSE_MCP_ALLOWED_HOSTS` | `localhost:8512,127.0.0.1:8512,[::1]:8512` | Host values the DNS-rebinding guard accepts. No wildcards |
 | `LOG_LEVEL` | `INFO` | structlog verbosity |
 | `LOG_FILE` | `/opt/appdata/langfuse-mcp/logs/langfuse-mcp.log` | Log file; empty for stderr only (the image sets it empty) |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Enables OTEL traces (needs the `otel` extra) |
-| `INFLUXDB_URL`, `INFLUXDB_TOKEN`, `INFLUXDB_BUCKET` | unset, unset, `langfuse-mcp` | Enables InfluxDB tool metrics |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Enables one OTEL span per tool call (needs the `otel` extra) |
+| `INFLUXDB_URL`, `INFLUXDB_TOKEN`, `INFLUXDB_BUCKET` | unset, unset, `langfuse-mcp` | Enables InfluxDB 3 tool metrics (needs the `observability` extra) |
 | `NATS_URL`, `NATS_SUBJECT_PREFIX` | unset, `langfuse` | Enables NATS tool events |
 
 Get a key pair in the Langfuse UI: **Settings → API Keys → Create new key pair**.
@@ -141,9 +149,13 @@ This is the default: with `LANGFUSE_MCP_PORT` unset the server speaks MCP on std
 ### HTTP on the host
 
 ```bash
-export LANGFUSE_MCP_API_TOKEN=$(python3 -c "import secrets; print(secrets.token_hex(32))")
-LANGFUSE_MCP_PORT=8512 .venv/bin/langfuse-mcp   # keys from the environment
+( set -a; . ~/.config/langfuse-mcp/env; set +a
+  LANGFUSE_MCP_API_TOKEN=$(python3 -c "import secrets; print(secrets.token_hex(32))") \
+  LANGFUSE_MCP_PORT=8512 .venv/bin/langfuse-mcp )
 ```
+
+The subshell keeps the keys and the token out of the shell you go on using. Put the token in
+the env file instead if clients need to know it.
 
 Clients connect to `http://localhost:8512/mcp` with `Authorization: Bearer <token>`.
 `GET /health` answers without a token and never calls Langfuse. If clients reach it under

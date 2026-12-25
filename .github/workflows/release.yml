@@ -5,7 +5,7 @@ on:
     tags:
       - "v*"
 
-# Read at the top; write only on the jobs that need it (F6): contents:write to create and
+# Read at the top; write only on the jobs that need it: contents:write to create and
 # annotate the release, packages:write only on the image push.
 permissions:
   contents: read
@@ -80,11 +80,15 @@ jobs:
           if gh release view "${TAG_NAME}" &>/dev/null; then
             gh release upload "${TAG_NAME}" dist/*.whl dist/*.tar.gz --clobber
           else
+            # The release is normally created first, by the maintainer's release step. If
+            # this run got here before it, make a DRAFT, so nothing is published that no
+            # person confirmed. A draft is found by id, not by tag: publish it in the UI.
             gh release create "${TAG_NAME}" \
               dist/*.whl dist/*.tar.gz \
               --title "${TAG_NAME}" \
               --generate-notes \
-              --verify-tag
+              --verify-tag \
+              --draft
           fi
 
   # The container image (ghcr.io/tadmstr/langfuse-mcp, public). Its own job so
@@ -168,7 +172,7 @@ jobs:
             -e LANGFUSE_MCP_PORT=8512 -e LANGFUSE_MCP_API_TOKEN="$SMOKE_TOKEN" \
             -e LANGFUSE_PUBLIC_KEY="$TEST_PK" -e LANGFUSE_SECRET_KEY="$TEST_SK" \
             -e LANGFUSE_BASE_URL=http://langfuse.invalid:3000 langfuse-mcp:verify
-          curl -sS --retry 15 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8512/health
+          curl -fsS --retry 15 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8512/health
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8512/mcp)" = 401
           test "$(docker inspect -f '{{.Config.User}}' lm)" = "65534:65534"
           docker rm -f lm

@@ -14,12 +14,6 @@ log = structlog.get_logger(__name__)
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False)
 
-# Langfuse ids are hex or uuid-like; session ids are caller-chosen strings. They travel in
-# query parameters and JSON filters, never in a path, but a narrow alphabet still keeps
-# control characters and filter syntax out of upstream requests. fullmatch: `$` would also
-# match before a trailing newline.
-_SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-.:]{0,255}")
-
 # Free-text filter values (trace name, model, score name, metadata key) are names other
 # programs chose, so no narrow alphabet fits them. They still go upstream: bound the length
 # and refuse control and invisible format characters (Unicode Cc, Cf), and lone surrogates
@@ -31,7 +25,7 @@ MAX_EXPAND_KEYS = 50
 # How much of a refused value an error message quotes.
 _ECHO_CHARS = 64
 # events_core keeps leftUTF8(value, 200) of every metadata value; a value of exactly this
-# length may have been cut (Phase 0 of the v0.2.0 build, Langfuse 4.82.0).
+# length may have been cut (measured on Langfuse 4.82.0).
 METADATA_CUT_CHARS = 200
 
 FromTimestamp = Annotated[
@@ -60,10 +54,14 @@ def echo(value: str) -> str:
 
 
 def check_id(kind: str, value: str) -> str | None:
-    """None if `value` is a usable id, else the error message."""
-    if not _SAFE_ID.fullmatch(value):
-        return f"Invalid {kind}: {echo(value)}"
-    return None
+    """None if `value` is a usable trace, observation, session or user id, else the error.
+
+    Every one of these is a string the trace's producer chose (an email-shaped user id, a
+    session id with `/` or a space), and all of them travel only as query parameters or
+    JSON filter values, never in a path. So they take the free-text rule, not a narrow
+    alphabet: 1-256 characters, no control, format or surrogate characters.
+    """
+    return check_text(kind, value)
 
 
 def check_text(kind: str, value: str) -> str | None:
@@ -79,6 +77,20 @@ def check_cursor(value: str) -> str | None:
     """None if `value` can be a meta.cursor from an earlier response, else the error."""
     if not _CURSOR.fullmatch(value):
         return f"Invalid cursor: {echo(value)}"
+    return None
+
+
+def check_resume(
+    cursor: str | None, from_timestamp: str | None, to_timestamp: str | None
+) -> str | None:
+    """A cursor belongs to the window it was issued for. With a defaulted window, a later
+    call would recompute "now" and read the next page against a different window, skipping
+    or repeating rows with no signal. So resuming needs the window passed explicitly."""
+    if cursor and not (from_timestamp and to_timestamp):
+        return (
+            "cursor: pass the response's window.from and window.to as from_timestamp and "
+            "to_timestamp with it; a cursor is only valid for the window it came from."
+        )
     return None
 
 
@@ -100,6 +112,20 @@ def cut(value: Any, limit: int) -> tuple[Any, int]:
     if isinstance(value, str) and len(value) > limit:
         return value[:limit], len(value) - limit
     return value, 0
+
+
+def cut_metadata(row: dict, limit: int) -> dict:
+    """Cut a row's string metadata values in place, listing the keys that were cut."""
+    md = row.get("metadata")
+    if isinstance(md, dict):
+        cut_keys = []
+        for key, value in md.items():
+            md[key], dropped = cut(value, limit)
+            if dropped:
+                cut_keys.append(key)
+        if cut_keys:
+            row["metadata_truncated_keys"] = sorted(cut_keys)
+    return row
 
 
 def cut_io(row: dict, limit: int) -> dict:

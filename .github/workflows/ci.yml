@@ -6,7 +6,7 @@ on:
   pull_request:
     branches: [main]
 
-# Least privilege at the top level (F6). GitHub's default token is WRITE, and nothing goes
+# Least privilege at the top level. GitHub's default token is WRITE, and nothing goes
 # red when a workflow runs with more than it needs. No job below escalates.
 permissions:
   contents: read
@@ -50,7 +50,7 @@ jobs:
       - name: Format check (ruff)
         run: uv run --frozen --no-sync ruff format --check .
 
-      # The floor is in pyproject.toml with its measured number and date (F8).
+      # The coverage floor is in pyproject.toml with its measured number and date.
       - name: Test
         run: uv run --frozen --no-sync pytest --cov=langfuse_mcp --cov-report=term-missing
 
@@ -98,20 +98,34 @@ jobs:
             --extra dev \
             --format pylock.toml -o pylock.dev.toml
 
+      # pip-audit and everything it imports are installed from a hash-locked file: an audit
+      # tool that floats, or whose dependencies resolve fresh each run, can turn a gate
+      # green. Regenerate .github/audit-requirements.txt from audit-requirements.in.
+      - name: Install the auditor (hash-locked)
+        run: |
+          uv venv .audit-venv
+          uv pip install --python .audit-venv --require-hashes -r .github/audit-requirements.txt
+
       # Each in its own directory: PEP 751 makes both `pylock.*.toml` names valid, so
       # `pip-audit --locked .` would read and merge both, and lose which side a finding is
-      # on. pip-audit itself is pinned: `uv tool run` resolves it fresh otherwise, and an
-      # audit tool that floats can turn a gate green.
+      # on.
       # No --ignore-vuln without a dated, ticket-referenced reason next to it.
       - name: Audit runtime dependencies
         run: |
           mkdir -p .audit-runtime && cp pylock.runtime.toml .audit-runtime/pylock.toml
-          uv tool run --from "pip-audit==2.10.1" pip-audit --strict --locked .audit-runtime
+          .audit-venv/bin/pip-audit --strict --locked .audit-runtime
 
       - name: Audit dev dependencies
         run: |
           mkdir -p .audit-dev && cp pylock.dev.toml .audit-dev/pylock.toml
-          uv tool run --from "pip-audit==2.10.1" pip-audit --strict --locked .audit-dev
+          .audit-venv/bin/pip-audit --strict --locked .audit-dev
+
+      # The tools that build the wheel and the image, and the auditor itself, are pinned
+      # outside uv.lock, so the lock audits above never see them.
+      - name: Audit build and audit tools
+        run: |
+          .audit-venv/bin/pip-audit --strict --disable-pip --require-hashes -r .github/build-requirements.txt
+          .audit-venv/bin/pip-audit --strict --disable-pip --require-hashes -r .github/audit-requirements.txt
 
   build:
     name: Build distribution

@@ -24,6 +24,7 @@ from ._common import (
     ToTimestamp,
     check_filters,
     check_id,
+    check_resume,
     cut_io,
     page_meta,
     tool_error,
@@ -132,10 +133,14 @@ def register(mcp) -> None:
         sorted oldest first.
 
         Returns ``{"session_id", "traces", "count", "window", "truncated", "cursor"?}``.
+        When truncated, pass cursor back with window.from and window.to as from_timestamp and
+        to_timestamp to read the next page: a cursor is only valid for its window.
         """
         if err := check_id("session_id", session_id):
             return {"error": err}
         if err := check_filters(cursor=cursor):
+            return {"error": err}
+        if err := check_resume(cursor, from_timestamp, to_timestamp):
             return {"error": err}
         try:
             client = get_client()

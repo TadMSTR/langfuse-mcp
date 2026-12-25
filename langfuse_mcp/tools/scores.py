@@ -26,6 +26,7 @@ from ._common import (
     ToTimestamp,
     check_filters,
     check_id,
+    check_resume,
     page_meta,
     tool_error,
 )
@@ -56,11 +57,15 @@ def register(mcp) -> None:
         ``comment``/``metadata`` and ``subject``: what the score is attached to
         (``kind`` trace, observation, session or experiment, and its id).
 
-        Returns ``{"data", "count", "window", "truncated", "cursor"?}``.
+        Returns ``{"data", "count", "window", "truncated", "cursor"?}``. When truncated,
+        pass cursor back with window.from and window.to as from_timestamp and
+        to_timestamp to read the next page: a cursor is only valid for its window.
         """
         if trace_id is not None and (err := check_id("trace_id", trace_id)):
             return {"error": err}
         if err := check_filters((("name", name),), cursor):
+            return {"error": err}
+        if err := check_resume(cursor, from_timestamp, to_timestamp):
             return {"error": err}
         try:
             client = get_client()

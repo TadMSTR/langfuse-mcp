@@ -62,6 +62,7 @@ def _validate_startup() -> None:
     _client.max_pages()
     _client.max_io_chars()
     _client.max_observation_chars()
+    _client.max_reply_bytes()
 
 
 # ── HTTP transport ────────────────────────────────────────────────────────────
@@ -127,6 +128,12 @@ def load_http_config(env: dict[str, str] | None = None) -> HttpConfig | None:
         )
     if token != token.strip():
         raise LangfuseConfigError("LANGFUSE_MCP_API_TOKEN: has leading or trailing whitespace.")
+    if not (token.isascii() and token.isprintable()):
+        # An HTTP header value arrives as Latin-1, so a token with any other character
+        # could never match one: every call would get 401. Refuse it at launch instead.
+        raise LangfuseConfigError(
+            "LANGFUSE_MCP_API_TOKEN: must be printable ASCII (hex from secrets.token_hex works)."
+        )
 
     raw_hosts = env.get("LANGFUSE_MCP_ALLOWED_HOSTS", "").strip() or _DEFAULT_ALLOWED_HOSTS
     allowed = [h.strip() for h in raw_hosts.split(",") if h.strip()]
