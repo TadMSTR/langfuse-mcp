@@ -64,7 +64,8 @@ Scores API v3). The v1 reads 0.1.x used return 404 once a v4 server is cut over 
   `output_truncated_chars`.
 - Every tool is annotated `readOnlyHint` and `idempotentHint`.
 - Free-text arguments (`name`, `model`, `expand_metadata` keys, at most 50) are refused over
-  256 characters or with a control or invisible format character, and a `cursor` that is not
+  256 characters or with a control or invisible format character or a lone surrogate, and a
+  `cursor` that is not
   printable ASCII, before any request. Error messages quote a refused value cut to 64
   characters.
 - `list_traces` looks up trace costs 100 traces per Metrics query, so a large `limit` stays

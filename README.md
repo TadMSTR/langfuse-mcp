@@ -85,8 +85,8 @@ of 1,000 observations and says `truncated: true`.
   (`LANGFUSE_MCP_MAX_OBSERVATION_CHARS` for `get_observation`); a cut field carries
   `input_truncated_chars` / `output_truncated_chars`. Paging stops at `LANGFUSE_MCP_MAX_PAGES`.
 - **Arguments are checked before any request.** Ids against a narrow alphabet; free-text
-  filters (`name`, `model`, `expand_metadata` keys) for length (256) and control or
-  invisible format characters; a `cursor` must be printable ASCII. A refused value is quoted
+  filters (`name`, `model`, `expand_metadata` keys) for length (256), control or invisible
+  format characters and lone surrogates; a `cursor` must be printable ASCII. A refused value is quoted
   in the error cut to 64 characters. Every value travels as an encoded query parameter or
   JSON filter, never in a URL path.
 - **HTTP mode fails closed.** A bearer token is mandatory, compared in constant time; a

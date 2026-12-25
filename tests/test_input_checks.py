@@ -33,12 +33,14 @@ BAD_TEXT = [
     "a\x00b",  # Cc: NUL
     "a\x1bb",  # Cc: escape
     "a\x85b",  # Cc: next line (C1)
-    "a‮b",  # Cf: right-to-left override
-    "a​b",  # Cf: zero-width space
-    "a﻿b",  # Cf: byte order mark
+    "a\u202eb",  # Cf: right-to-left override
+    "a\u200bb",  # Cf: zero-width space
+    "a\ufeffb",  # Cf: byte order mark
+    "a\ud800b",  # Cs: lone surrogate; no query parameter can encode it
+    "\udfff",  # Cs: lone low surrogate
     "x" * (_common.MAX_TEXT_CHARS + 1),
 ]
-BAD_CURSOR = ["a b", "a\nb", "é", "a‮b", "x" * 4097]
+BAD_CURSOR = ["a b", "a\nb", "é", "a\u202eb", "x" * 4097]
 
 
 def _no_upstream(mock):

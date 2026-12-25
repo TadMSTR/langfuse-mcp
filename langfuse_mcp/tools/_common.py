@@ -22,7 +22,8 @@ _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-.:]{0,255}")
 
 # Free-text filter values (trace name, model, score name, metadata key) are names other
 # programs chose, so no narrow alphabet fits them. They still go upstream: bound the length
-# and refuse control and invisible format characters (Unicode Cc, Cf).
+# and refuse control and invisible format characters (Unicode Cc, Cf), and lone surrogates
+# (Cs), which JSON can carry and which no query parameter can encode.
 MAX_TEXT_CHARS = 256
 # meta.cursor is opaque (base64 on Langfuse 4.82.0). Pass back only printable ASCII.
 _CURSOR = re.compile(r"[\x21-\x7e]{1,4096}")
@@ -69,8 +70,8 @@ def check_text(kind: str, value: str) -> str | None:
     """None if `value` is a usable free-text filter value, else the error message."""
     if not value or len(value) > MAX_TEXT_CHARS:
         return f"Invalid {kind}: must be 1-{MAX_TEXT_CHARS} characters, got {len(value)}."
-    if any(unicodedata.category(ch) in ("Cc", "Cf") for ch in value):
-        return f"Invalid {kind}: contains a control or format character: {echo(value)}"
+    if any(unicodedata.category(ch) in ("Cc", "Cf", "Cs") for ch in value):
+        return f"Invalid {kind}: contains a control, format or surrogate character: {echo(value)}"
     return None
 
 
