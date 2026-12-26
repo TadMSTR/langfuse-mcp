@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.2.0] — unreleased
+## [0.2.0] — 2026-12-25
 
 Langfuse v4. Every tool now reads through the v4 APIs (Observations API v2, Metrics API v2,
 Scores API v3). The v1 reads 0.1.x used return 404 once a v4 server is cut over to

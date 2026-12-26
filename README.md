@@ -12,6 +12,20 @@ Scores API v3). Self-hosted Langfuse v4 serves those once `dual` write mode is o
 `LANGFUSE_MIGRATION_V4_ALLOW_PREVIEW_OPT_IN=true`, and by default after the cutover to
 `events_only`, when the v1 read APIs return 404. Langfuse v3 needs langfuse-mcp 0.1.x.
 
+### Upgrading from 0.1.x
+
+Tool names are unchanged, but 0.2.0 breaks callers in three ways. The full list is in
+[CHANGELOG.md](CHANGELOG.md).
+
+- **Server.** Langfuse v4 is required (see above). Against Langfuse v3, stay on 0.1.x.
+- **Arguments.** `project_id` is gone from every tool (`LANGFUSE_DEFAULT_PROJECT_ID` is no
+  longer read), and `page` is replaced by `cursor` (see [Paging](#paging)). Every tool takes a
+  time window ([Time windows](#time-windows)). `list_sessions` takes `order_by` and returns a top-N.
+- **Response shapes.** The v1 objects are gone. Traces come from root observations, `get_trace`
+  returns an observation tree, scores carry one typed `value` and a `subject`, and
+  `get_cost_summary` reports `input_tokens` / `output_tokens` where it reported
+  `prompt_tokens` / `completion_tokens`.
+
 ## Tools
 
 | Tool | Langfuse API | Returns |
