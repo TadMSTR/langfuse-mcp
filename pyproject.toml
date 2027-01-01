@@ -43,7 +43,7 @@ dev = [
     "respx>=0.21,<0.24",
     "pytest-cov>=4.0,<8",
     # Pinned exactly: an unpinned formatter is a gate whose result depends on when it ran.
-    "ruff==0.17.3",
+    "ruff==0.17.8",
 ]
 
 [project.scripts]
