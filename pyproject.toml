@@ -56,6 +56,18 @@ include = ["langfuse_mcp*"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 
+[tool.coverage.run]
+source = ["langfuse_mcp"]
+
+[tool.coverage.report]
+precision = 2
+# Coverage floor (repo standard B9/F8). Measured 94.00% on 2026-12-31 (`pytest
+# --cov=langfuse_mcp`, CI's test step, from uv.lock with the dev and otel extras): 705 of
+# 750 statements, the same on Python 3.11, 3.13 and 3.14. CI's --cov makes pytest-cov
+# enforce it. Raise it when the measured value rises; never lower it to make a commit go
+# green.
+fail_under = 94
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
