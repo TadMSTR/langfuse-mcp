@@ -12,7 +12,7 @@ ARG PYTHON_IMAGE=python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb3
 # uv installs exactly uv.lock (--frozen), the set CI tests and pip-audit checks. A
 # `pip install '.[otel]'` here would re-resolve the ranges in pyproject.toml at build
 # time, so the image could ship versions no gate ever saw.
-FROM ghcr.io/astral-sh/uv:0.11.18@sha256:78bc42400d77b0678ba95765305c826652ed5431f399257271dda681d0318f03 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 FROM ${PYTHON_IMAGE} AS build
 COPY --from=uv /uv /usr/local/bin/uv
