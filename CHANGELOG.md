@@ -15,6 +15,12 @@
   --full-history -m --text"` on push to `main`, on PRs and weekly.
   `tests/check_gitleaks_gate.py` runs first and requires the scan to go red on planted
   values before it believes a clean result; it fails on the old config.
+
+- The gate probe's self-test runs its bad-config rows with no listed fixture, so each row is
+  refused by the check it names, and gains bad-workflow rows outside the scan step (`if:`,
+  `continue-on-error:`, job-level `env:` and `defaults:`) and one that fetches PR heads
+  after the scan, so each workflow-wide check has a row that only it refuses (audit F-02, F-03).
+
 - **CodeQL** (`codeql.yml`, `python` and `actions`) and **OSSF Scorecard** (`scorecard.yml`)
   (F3, F4), `.github/CODEOWNERS` (F2), and **Dependabot** for `uv`, `docker` and
   `github-actions` (F10, F11, F14).
