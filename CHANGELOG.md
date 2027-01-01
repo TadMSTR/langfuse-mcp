@@ -1,5 +1,31 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+
+- **`.gitleaks.toml` loaded zero rules.** It held a global `[allowlist]` and no `[extend]`,
+  which gitleaks reads as a complete config with no rules: every scan reported "no leaks
+  found", and a planted GitHub token scanned clean under it. It now loads the default rules
+  and exempts one exact test fixture under `tests/`, the only value a full-history scan
+  reports.
+- **Secret scanning in CI** (`.github/workflows/secret-scan.yml`, repo standard B14;
+  gh-repo-security-baseline-2026-12 part 5). gitleaks 8.30.1, pinned by version and
+  SHA-256, scans every branch, tag and `refs/pull/*/head` with `--log-opts="--all
+  --full-history -m --text"` on push to `main`, on PRs and weekly.
+  `tests/check_gitleaks_gate.py` runs first and requires the scan to go red on planted
+  values before it believes a clean result; it fails on the old config.
+- **CodeQL** (`codeql.yml`, `python` and `actions`) and **OSSF Scorecard** (`scorecard.yml`)
+  (F3, F4), `.github/CODEOWNERS` (F2), and **Dependabot** for `uv`, `docker` and
+  `github-actions` (F10, F11, F14).
+- `.gitignore` covers `*.key` and `*.pem` (B6).
+
+### Changed
+
+- The coverage floor `ci.yml` already pointed to now exists: `fail_under = 94` in
+  `[tool.coverage.report]` (measured 94.00%, 2026-12-31; B9, F8), enforced by the test
+  step's `--cov`.
+
 ## [0.2.0] — 2026-12-25
 
 Langfuse v4. Every tool now reads through the v4 APIs (Observations API v2, Metrics API v2,

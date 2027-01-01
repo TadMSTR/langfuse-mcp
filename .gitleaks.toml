@@ -1,12 +1,23 @@
 title = "langfuse-mcp gitleaks config"
 
-[allowlist]
-description = "Allowlist for test fixtures and placeholder examples"
-regexes = [
-    # Placeholder examples in .env.example and README
-    '''pk-lf-\.\.\.$''',
-    '''sk-lf-\.\.\.$''',
-    # Test fixture constants — not real credentials
-    '''pk-lf-test-abc123''',
-    '''sk-lf-test-xyz789''',
-]
+# LOAD-BEARING. A .gitleaks.toml with no [[rules]] and no [extend] is a complete config
+# with zero rules: every scan that reads it reports "no leaks found". Until 2026-12-31 this
+# file was exactly that, a global [allowlist] and nothing else, and a planted GitHub token
+# scanned clean under it (gitleaks 8.30.1: exit 0; 42 with the default rules). This key
+# keeps gitleaks' default rules, which is all this repo uses.
+[extend]
+useDefault = true
+
+# One test fixture, and only under tests/. The old allowlist named four values; measured
+# with the default rules over full history (PR heads included, gitleaks 8.30.1,
+# 2026-12-31), only the fixture secret key in tests/conftest.py is reported. The public
+# key fixture and the README/.env.example placeholders are not, so they need no entry.
+# Exempt by exact value, with condition AND, so the same value anywhere outside tests/ is
+# still reported. tests/check_gitleaks_gate.py lists it in LISTED_FIXTURES and plants it at
+# the root and under tests2/, where it must be found.
+[[allowlists]]
+description = "Langfuse secret-key test fixture in tests/"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^tests/''']
+regexes = ['''^sk\-lf\-test\-xyz789$''']
